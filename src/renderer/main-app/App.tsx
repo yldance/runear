@@ -1,0 +1,160 @@
+import React, { useEffect, useState } from 'react';
+import {
+  BookOpen,
+  Film,
+  Headphones,
+  Layers,
+  Pause,
+  PictureInPicture2,
+  Play,
+  Settings,
+  SkipForward,
+  Sliders,
+} from 'lucide-react';
+import type { PlaybackSnapshot } from '@shared/models/session';
+import { isWordStudyItem } from '@shared/models/study-item';
+import { PracticeLauncherPage } from './pages/PracticeLauncherPage';
+import { ScriptBuilderPage } from './pages/ScriptBuilderPage';
+import { WordbookPage } from './pages/WordbookPage';
+import { VideoWorkbenchPlaceholder } from './pages/VideoWorkbenchPlaceholder';
+import { SettingsPage } from './pages/SettingsPage';
+
+type TabKey = 'practice' | 'scripts' | 'wordbooks' | 'video' | 'settings';
+
+const NAV_ITEMS: Array<{ key: TabKey; label: string; badge?: string; icon: React.FC<{ className?: string }> }> = [
+  { key: 'practice', label: '听力训练', icon: Headphones },
+  { key: 'scripts', label: '播报编排', icon: Sliders },
+  { key: 'wordbooks', label: '词库管理', icon: BookOpen },
+  { key: 'video', label: '视频精听', badge: 'P1', icon: Film },
+  { key: 'settings', label: '偏好设置', icon: Settings },
+];
+
+export const App: React.FC = () => {
+  const [activeTab, setActiveTab] = useState<TabKey>('practice');
+  const [snapshot, setSnapshot] = useState<PlaybackSnapshot | null>(null);
+
+  useEffect(() => {
+    void window.elsApi.playback.getSnapshot().then(setSnapshot);
+    const unsub = window.elsApi.playback.onSnapshotUpdated(setSnapshot);
+    return unsub;
+  }, []);
+
+  const currentWord =
+    snapshot?.currentItem && isWordStudyItem(snapshot.currentItem)
+      ? snapshot.currentItem.payload
+      : null;
+  const isPlaying = snapshot?.status === 'playing' || snapshot?.status === 'loading';
+
+  return (
+    <div className="h-screen w-screen flex bg-[#0f1117] text-slate-100 overflow-hidden">
+      {/* Left Sidebar */}
+      <aside className="w-[224px] shrink-0 bg-[#0b0d13] border-r border-white/8 flex flex-col">
+        {/* macOS traffic light safe drag zone */}
+        <div className="h-12 px-4 flex items-end pb-2 app-drag">
+          <div className="flex items-center gap-2 pl-16">
+            <div className="w-6 h-6 rounded-lg bg-gradient-to-br from-indigo-500 to-sky-400 flex items-center justify-center shadow-sm">
+              <Layers className="w-3.5 h-3.5 text-white" />
+            </div>
+            <span className="text-xs font-semibold tracking-wide text-slate-200">ELS Studio</span>
+          </div>
+        </div>
+
+        <nav className="flex-1 px-3 py-3 space-y-1">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.key;
+            return (
+              <button
+                key={item.key}
+                onClick={() => setActiveTab(item.key)}
+                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-medium transition ${
+                  active
+                    ? 'bg-indigo-500/18 text-indigo-200 border border-indigo-400/25'
+                    : 'text-slate-400 hover:bg-white/5 hover:text-slate-200 border border-transparent'
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Icon className="w-4 h-4" />
+                  {item.label}
+                </span>
+                {item.badge && (
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/8 text-slate-400">
+                    {item.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Floating Window Quick Trigger */}
+        <div className="p-3 border-t border-white/8 space-y-2">
+          <button
+            onClick={() => void window.elsApi.window.showFloating()}
+            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-white/6 hover:bg-white/10 border border-white/10 text-xs font-medium text-slate-200 transition"
+          >
+            <PictureInPicture2 className="w-3.5 h-3.5 text-indigo-300" />
+            呼出桌面悬浮窗 (⌥H)
+          </button>
+          <p className="text-[10px] text-center text-slate-500">
+            100% 本地运行 · 关闭主窗口不中断播放
+          </p>
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+        {/* Top draggable bar */}
+        <header className="h-12 shrink-0 border-b border-white/8 px-6 flex items-center justify-between app-drag">
+          <h1 className="text-sm font-semibold text-slate-200">
+            {NAV_ITEMS.find((n) => n.key === activeTab)?.label}
+          </h1>
+
+          {/* Live status strip */}
+          {currentWord && snapshot && snapshot.status !== 'idle' && (
+            <div className="flex items-center gap-2.5 app-no-drag bg-white/5 border border-white/10 rounded-full px-3 py-1">
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  isPlaying ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'
+                }`}
+              />
+              <span className="text-xs font-medium text-slate-100 max-w-[140px] truncate">
+                {currentWord.term}
+              </span>
+              <span className="text-[10px] text-indigo-300">{snapshot.activeStepLabel}</span>
+              <button
+                onClick={() => void window.elsApi.playback.togglePlay()}
+                className="p-1 rounded-full hover:bg-white/10 text-slate-200"
+                title="播放/暂停"
+              >
+                {isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+              </button>
+              <button
+                onClick={() => void window.elsApi.playback.next()}
+                className="p-1 rounded-full hover:bg-white/10 text-slate-300"
+                title="下一个"
+              >
+                <SkipForward className="w-3 h-3" />
+              </button>
+            </div>
+          )}
+        </header>
+
+        {/* Routed Page */}
+        <main className="flex-1 overflow-y-auto p-6">
+          {activeTab === 'practice' && (
+            <PracticeLauncherPage
+              snapshot={snapshot}
+              onGoToScriptBuilder={() => setActiveTab('scripts')}
+              onGoToWordbooks={() => setActiveTab('wordbooks')}
+            />
+          )}
+          {activeTab === 'scripts' && <ScriptBuilderPage snapshot={snapshot} />}
+          {activeTab === 'wordbooks' && <WordbookPage />}
+          {activeTab === 'video' && <VideoWorkbenchPlaceholder />}
+          {activeTab === 'settings' && <SettingsPage />}
+        </main>
+      </div>
+    </div>
+  );
+};

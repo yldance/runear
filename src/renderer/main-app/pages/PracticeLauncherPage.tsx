@@ -1,0 +1,643 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ArrowRight,
+  CheckCircle2,
+  EyeOff,
+  Flame,
+  Headphones,
+  PictureInPicture2,
+  Play,
+  Repeat,
+  Shuffle,
+  Sliders,
+  Sparkles,
+  Volume2,
+} from 'lucide-react';
+import type { CollectionWithStats, StudyItem, WordItemPayload } from '@shared/models/study-item';
+import { isWordStudyItem } from '@shared/models/study-item';
+import { WORD_STEP_META, type PlaybackScript } from '@shared/models/playback-script';
+import type {
+  DailyStudyStats,
+  ListeningSessionConfig,
+  LoopMode,
+  PlaybackSnapshot,
+  SessionFilter,
+  SessionOrder,
+} from '@shared/models/session';
+
+interface PracticeLauncherPageProps {
+  snapshot: PlaybackSnapshot | null;
+  onGoToScriptBuilder: () => void;
+  onGoToWordbooks: () => void;
+}
+
+const FILTER_OPTIONS: Array<{ value: SessionFilter; label: string }> = [
+  { value: 'all', label: '全部单词' },
+  { value: 'unmastered', label: '未掌握' },
+  { value: 'hard', label: '模糊 / 难词' },
+  { value: 'starred', label: '已收藏' },
+];
+
+const BATCH_PRESETS: Array<number | 'all'> = [10, 20, 30, 50, 'all'];
+
+const LOOP_OPTIONS: Array<{ value: LoopMode; label: string; desc: string }> = [
+  { value: 'loop_list', label: '列表循环', desc: '整批听完后自动从头循环' },
+  { value: 'once', label: '单次播完', desc: '整批听完一遍后停止' },
+  { value: 'loop_single', label: '单词循环', desc: '专注死磕当前单词' },
+];
+
+export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
+  snapshot,
+  onGoToScriptBuilder,
+  onGoToWordbooks,
+}) => {
+  const [collections, setCollections] = useState<CollectionWithStats[]>([]);
+  const [scripts, setScripts] = useState<PlaybackScript[]>([]);
+  const [items, setItems] = useState<StudyItem[]>([]);
+  const [stats, setStats] = useState<DailyStudyStats | null>(null);
+
+  const [collectionId, setCollectionId] = useState('');
+  const [filter, setFilter] = useState<SessionFilter>('all');
+  const [batchSize, setBatchSize] = useState<number | 'all'>(20);
+  const [customBatch, setCustomBatch] = useState('15');
+  const [useCustomBatch, setUseCustomBatch] = useState(false);
+  const [order, setOrder] = useState<SessionOrder>('sequential');
+  const [loopMode, setLoopMode] = useState<LoopMode>('loop_list');
+  const [repeatPerItem, setRepeatPerItem] = useState(2);
+  const [scriptId, setScriptId] = useState('builtin-classic');
+  const [globalRate, setGlobalRate] = useState(1.0);
+  const [blindMode, setBlindMode] = useState(true);
+  const [hardWordBoost, setHardWordBoost] = useState(true);
+  const [removeKnownFromLoop, setRemoveKnownFromLoop] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [launching, setLaunching] = useState(false);
+
+  useEffect(() => {
+    const load = async (): Promise<void> => {
+      const [cols, scs, settings, dailyStats] = await Promise.all([
+        window.elsApi.wordbooks.list(),
+        window.elsApi.scripts.list(),
+        window.elsApi.settings.get(),
+        window.elsApi.stats.getDaily(),
+      ]);
+      setCollections(cols);
+      setScripts(scs);
+      setStats(dailyStats);
+
+      const last = settings.lastSessionConfig;
+      if (cols.length > 0) {
+        const preferredCol =
+          (last && cols.find((c) => c.id === last.collectionId)?.id) ?? cols[0].id;
+        setCollectionId(preferredCol);
+      }
+      if (scs.length > 0) {
+        const preferredScript =
+          (last && scs.find((s) => s.id === last.scriptId)?.id) ??
+          scs.find((s) => s.id === settings.defaultScriptId)?.id ??
+          scs[0].id;
+        setScriptId(preferredScript);
+      }
+
+      if (last) {
+        setFilter(last.filter);
+        if (last.batchSize === 'all' || [10, 20, 30, 50].includes(last.batchSize)) {
+          setUseCustomBatch(false);
+          setBatchSize(last.batchSize);
+        } else {
+          setUseCustomBatch(true);
+          setCustomBatch(String(last.batchSize));
+        }
+        setOrder(last.order);
+        setLoopMode(last.loopMode);
+        setRepeatPerItem(last.repeatPerItem);
+        setGlobalRate(last.globalRate);
+        setBlindMode(last.blindMode);
+        setHardWordBoost(last.hardWordBoost);
+        setRemoveKnownFromLoop(last.removeKnownFromLoop);
+      } else {
+        setBatchSize(settings.defaultBatchSize);
+        setRepeatPerItem(settings.defaultRepeatPerItem);
+      }
+    };
+    void load();
+  }, []);
+
+  useEffect(() => {
+    void window.elsApi.stats.getDaily().then(setStats);
+  }, [snapshot?.currentIndex, snapshot?.currentItem?.masteryStatus, snapshot?.currentItem?.listenCount]);
+
+  useEffect(() => {
+    if (!collectionId) return;
+    void window.elsApi.wordbooks.listItems(collectionId, filter).then(setItems);
+  }, [collectionId, filter, snapshot?.currentItem?.masteryStatus, snapshot?.currentItem?.isStarred]);
+
+  const effectiveBatchSize: number | 'all' = useMemo(() => {
+    if (!useCustomBatch) return batchSize;
+    const parsed = Math.max(1, parseInt(customBatch, 10) || 10);
+    return parsed;
+  }, [useCustomBatch, batchSize, customBatch]);
+
+  const activeScript = useMemo(
+    () => scripts.find((s) => s.id === scriptId) ?? scripts[0] ?? null,
+    [scripts, scriptId],
+  );
+
+  const previewCount =
+    effectiveBatchSize === 'all' ? items.length : Math.min(items.length, effectiveBatchSize);
+
+  const handleLaunch = async (openFloating: boolean): Promise<void> => {
+    if (!collectionId || !activeScript) return;
+    setErrorMsg(null);
+    setLaunching(true);
+    try {
+      const config: ListeningSessionConfig = {
+        collectionId,
+        filter,
+        batchSize: effectiveBatchSize,
+        order,
+        loopMode,
+        repeatPerItem,
+        scriptId: activeScript.id,
+        globalRate,
+        hardWordBoost,
+        blindMode,
+        removeKnownFromLoop,
+      };
+      await window.elsApi.playback.startSession(config, openFloating);
+    } catch (err) {
+      setErrorMsg((err as Error).message || '无法启动听力会话');
+    } finally {
+      setLaunching(false);
+    }
+  };
+
+  const handleQuickPreviewWord = async (word: WordItemPayload): Promise<void> => {
+    const steps = activeScript?.steps ?? [
+      { id: 'qp1', kind: 'word_en', enabled: true, repeat: 1, rate: 1.0, accent: 'en-US', pauseAfterMs: 350 },
+      { id: 'qp2', kind: 'meaning_zh', enabled: true, repeat: 1, rate: 1.05, pauseAfterMs: 0 },
+    ];
+    await window.elsApi.playback.previewScript(steps, word);
+  };
+
+  return (
+    <div className="max-w-5xl mx-auto space-y-5">
+      {/* Subtle Daily Stats Strip */}
+      {stats && (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="rounded-xl bg-[#141822] border border-white/8 px-4 py-3 flex items-center gap-3">
+            <div className="w-8 h-8 rounded-lg bg-indigo-500/15 text-indigo-300 flex items-center justify-center shrink-0">
+              <Headphones className="w-4 h-4" />
+            </div>
+            <div>
+              <div className="text-[11px] text-slate-400">今日听词次数</div>
+              <div className="text-base font-bold text-white leading-tight">{stats.todayListens}</div>
+            </div>
+          </div>
+
+          <div className="rounded-xl bg-[#141822] border border-white/8 px-4 py-3 flex items-center gap-3">
+            <div className="w-8 h-8 rounded-lg bg-emerald-500/15 text-emerald-300 flex items-center justify-center shrink-0">
+              <CheckCircle2 className="w-4 h-4" />
+            </div>
+            <div>
+              <div className="text-[11px] text-slate-400">已掌握词汇</div>
+              <div className="text-base font-bold text-white leading-tight">
+                {stats.knownWords}
+                <span className="text-xs font-normal text-slate-500"> / {stats.totalWords}</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-xl bg-[#141822] border border-white/8 px-4 py-3 flex items-center gap-3">
+            <div className="w-8 h-8 rounded-lg bg-amber-500/15 text-amber-300 flex items-center justify-center shrink-0">
+              <Flame className="w-4 h-4" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-[11px] text-slate-400">模糊待攻克</div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-base font-bold text-white leading-tight">{stats.hardWords}</span>
+                {stats.hardWords > 0 && (
+                  <button
+                    onClick={() => setFilter('hard')}
+                    className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 transition"
+                  >
+                    筛出复习
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-xl bg-[#141822] border border-white/8 px-4 py-3 flex items-center gap-3">
+            <div className="w-8 h-8 rounded-lg bg-sky-500/15 text-sky-300 flex items-center justify-center shrink-0">
+              <Sparkles className="w-4 h-4" />
+            </div>
+            <div>
+              <div className="text-[11px] text-slate-400">连续练习天数</div>
+              <div className="text-base font-bold text-white leading-tight">{stats.streakDays} 天</div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Hero Launch Card */}
+      <div className="rounded-2xl bg-gradient-to-br from-indigo-500/16 via-[#151a27] to-sky-500/10 border border-indigo-400/20 p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-indigo-300 bg-indigo-500/15 px-2.5 py-0.5 rounded-full border border-indigo-400/25">
+            <Sparkles className="w-3 h-3" />
+            办公伴随式听力模式
+          </div>
+          <h2 className="text-lg font-bold text-white">选择词单与播报节奏，一键弹出桌面置顶小窗</h2>
+          <p className="text-xs text-slate-400">
+            启动后可关闭或最小化主窗口，悬浮窗置顶于所有桌面应用之上，全程支持全局快捷键操作。
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            disabled={launching || previewCount === 0}
+            onClick={() => void handleLaunch(true)}
+            className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 disabled:opacity-45 disabled:cursor-not-allowed text-white text-sm font-semibold shadow-lg shadow-indigo-500/25 transition"
+          >
+            <PictureInPicture2 className="w-4 h-4" />
+            启动悬浮窗开始听 ({previewCount} 词)
+          </button>
+          <button
+            disabled={launching || previewCount === 0}
+            onClick={() => void handleLaunch(false)}
+            title="仅后台播放，不自动弹出悬浮窗"
+            className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white/8 hover:bg-white/12 disabled:opacity-45 text-slate-200 text-xs font-medium border border-white/10 transition"
+          >
+            <Play className="w-3.5 h-3.5" />
+            仅后台播放
+          </button>
+        </div>
+      </div>
+
+      {errorMsg && (
+        <div className="rounded-xl bg-rose-500/15 border border-rose-500/30 px-4 py-2.5 text-xs text-rose-200">
+          {errorMsg}
+        </div>
+      )}
+
+      {/* Two-Column Config Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {/* Left: Word Selection & Loop Strategy */}
+        <div className="lg:col-span-7 space-y-5">
+          {/* 1. Wordbook & Filter */}
+          <section className="rounded-2xl bg-[#141822] border border-white/8 p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-white">1. 选择词库与范围</h3>
+              <button
+                onClick={onGoToWordbooks}
+                className="text-xs text-indigo-300 hover:text-indigo-200 flex items-center gap-1"
+              >
+                管理 / 导入词库 <ArrowRight className="w-3 h-3" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {collections.map((col) => {
+                const selected = col.id === collectionId;
+                return (
+                  <button
+                    key={col.id}
+                    onClick={() => setCollectionId(col.id)}
+                    className={`text-left p-3.5 rounded-xl border transition ${
+                      selected
+                        ? 'bg-indigo-500/15 border-indigo-400/45 shadow-sm'
+                        : 'bg-white/3 border-white/8 hover:bg-white/6'
+                    }`}
+                  >
+                    <div className="text-sm font-semibold text-slate-100 truncate">{col.name}</div>
+                    <div className="mt-1.5 flex items-center gap-2 text-[11px] text-slate-400">
+                      <span>共 {col.totalCount} 词</span>
+                      <span>·</span>
+                      <span className="text-emerald-300/90">熟 {col.knownCount}</span>
+                      <span>·</span>
+                      <span className="text-amber-300/90">模糊 {col.hardCount}</span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              {FILTER_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  onClick={() => setFilter(opt.value)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition ${
+                    filter === opt.value
+                      ? 'bg-indigo-500/20 text-indigo-200 border-indigo-400/35'
+                      : 'bg-white/4 text-slate-400 border-white/8 hover:text-slate-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+              <span className="ml-auto text-xs text-slate-400">
+                命中 <strong className="text-slate-200">{items.length}</strong> 个词
+              </span>
+            </div>
+          </section>
+
+          {/* 2. Batch, Repeat & Loop Controls */}
+          <section className="rounded-2xl bg-[#141822] border border-white/8 p-5 space-y-4">
+            <h3 className="text-sm font-semibold text-white">2. 抽取数量与循环策略</h3>
+
+            {/* Batch size */}
+            <div className="space-y-2">
+              <label className="text-xs text-slate-400">本次选中词数</label>
+              <div className="flex flex-wrap items-center gap-2">
+                {BATCH_PRESETS.map((preset) => {
+                  const active = !useCustomBatch && batchSize === preset;
+                  return (
+                    <button
+                      key={String(preset)}
+                      onClick={() => {
+                        setUseCustomBatch(false);
+                        setBatchSize(preset);
+                      }}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition ${
+                        active
+                          ? 'bg-indigo-500/20 text-indigo-200 border-indigo-400/40'
+                          : 'bg-white/4 text-slate-300 border-white/8 hover:bg-white/8'
+                      }`}
+                    >
+                      {preset === 'all' ? '全部' : `${preset} 词`}
+                    </button>
+                  );
+                })}
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={() => setUseCustomBatch(true)}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border transition ${
+                      useCustomBatch
+                        ? 'bg-indigo-500/20 text-indigo-200 border-indigo-400/40'
+                        : 'bg-white/4 text-slate-400 border-white/8'
+                    }`}
+                  >
+                    自定义
+                  </button>
+                  {useCustomBatch && (
+                    <input
+                      type="number"
+                      min={1}
+                      max={500}
+                      value={customBatch}
+                      onChange={(e) => setCustomBatch(e.target.value)}
+                      className="w-16 rounded-lg bg-black/30 border border-white/15 px-2 py-1 text-xs text-white focus:outline-none focus:border-indigo-400"
+                    />
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Repeat per word + Order + Speed */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="rounded-xl bg-white/3 border border-white/8 p-3 space-y-1.5">
+                <span className="text-[11px] text-slate-400 flex items-center gap-1">
+                  <Repeat className="w-3 h-3" /> 每个词完整遍数
+                </span>
+                <div className="flex items-center justify-between">
+                  <button
+                    onClick={() => setRepeatPerItem((r) => Math.max(1, r - 1))}
+                    className="w-7 h-7 rounded-lg bg-white/8 hover:bg-white/15 text-sm font-bold"
+                  >
+                    -
+                  </button>
+                  <span className="text-sm font-bold text-white">{repeatPerItem} 遍</span>
+                  <button
+                    onClick={() => setRepeatPerItem((r) => Math.min(10, r + 1))}
+                    className="w-7 h-7 rounded-lg bg-white/8 hover:bg-white/15 text-sm font-bold"
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-white/3 border border-white/8 p-3 space-y-1.5">
+                <span className="text-[11px] text-slate-400 flex items-center gap-1">
+                  <Shuffle className="w-3 h-3" /> 出词顺序
+                </span>
+                <div className="grid grid-cols-2 gap-1">
+                  <button
+                    onClick={() => setOrder('sequential')}
+                    className={`py-1 rounded-lg text-xs font-medium transition ${
+                      order === 'sequential'
+                        ? 'bg-indigo-500/25 text-indigo-200'
+                        : 'text-slate-400 hover:bg-white/6'
+                    }`}
+                  >
+                    顺序
+                  </button>
+                  <button
+                    onClick={() => setOrder('random')}
+                    className={`py-1 rounded-lg text-xs font-medium transition ${
+                      order === 'random'
+                        ? 'bg-indigo-500/25 text-indigo-200'
+                        : 'text-slate-400 hover:bg-white/6'
+                    }`}
+                  >
+                    随机
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-white/3 border border-white/8 p-3 space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] text-slate-400">
+                  <span>全局语速</span>
+                  <span className="font-mono text-indigo-300">{globalRate.toFixed(2)}x</span>
+                </div>
+                <input
+                  type="range"
+                  min={0.7}
+                  max={1.4}
+                  step={0.05}
+                  value={globalRate}
+                  onChange={(e) => setGlobalRate(Number(e.target.value))}
+                  className="w-full accent-indigo-400 cursor-pointer"
+                />
+              </div>
+            </div>
+
+            {/* Loop mode */}
+            <div className="grid grid-cols-3 gap-2">
+              {LOOP_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  onClick={() => setLoopMode(opt.value)}
+                  className={`p-2.5 rounded-xl border text-left transition ${
+                    loopMode === opt.value
+                      ? 'bg-indigo-500/18 border-indigo-400/40'
+                      : 'bg-white/3 border-white/8 hover:bg-white/6'
+                  }`}
+                >
+                  <div className="text-xs font-semibold text-slate-100">{opt.label}</div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">{opt.desc}</div>
+                </button>
+              ))}
+            </div>
+
+            {/* Experience Enhancer Toggles */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+              <label className="flex items-center gap-2 p-2.5 rounded-xl bg-white/3 border border-white/8 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={blindMode}
+                  onChange={(e) => setBlindMode(e.target.checked)}
+                  className="accent-indigo-500 rounded"
+                />
+                <span className="text-xs text-slate-200 flex items-center gap-1">
+                  <EyeOff className="w-3.5 h-3.5 text-violet-300" />
+                  默认盲听遮罩
+                </span>
+              </label>
+
+              <label className="flex items-center gap-2 p-2.5 rounded-xl bg-white/3 border border-white/8 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={hardWordBoost}
+                  onChange={(e) => setHardWordBoost(e.target.checked)}
+                  className="accent-indigo-500 rounded"
+                />
+                <span className="text-xs text-slate-200 flex items-center gap-1">
+                  <Flame className="w-3.5 h-3.5 text-amber-300" />
+                  模糊词自动回炉
+                </span>
+              </label>
+
+              <label className="flex items-center gap-2 p-2.5 rounded-xl bg-white/3 border border-white/8 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={removeKnownFromLoop}
+                  onChange={(e) => setRemoveKnownFromLoop(e.target.checked)}
+                  className="accent-indigo-500 rounded"
+                />
+                <span className="text-xs text-slate-200">标熟后移出本轮</span>
+              </label>
+            </div>
+          </section>
+        </div>
+
+        {/* Right: Playback Script Selector & Queue Preview */}
+        <div className="lg:col-span-5 space-y-5">
+          {/* 3. Custom Playback Script */}
+          <section className="rounded-2xl bg-[#141822] border border-white/8 p-5 space-y-3.5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-white">3. 单字播报流程模板</h3>
+              <button
+                onClick={onGoToScriptBuilder}
+                className="text-xs text-indigo-300 hover:text-indigo-200 flex items-center gap-1"
+              >
+                <Sliders className="w-3 h-3" /> 自定义编排
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              {scripts.map((s) => {
+                const selected = s.id === activeScript?.id;
+                const enabledSteps = s.steps.filter((st) => st.enabled);
+                return (
+                  <button
+                    key={s.id}
+                    onClick={() => setScriptId(s.id)}
+                    className={`w-full text-left p-3 rounded-xl border transition ${
+                      selected
+                        ? 'bg-indigo-500/16 border-indigo-400/45'
+                        : 'bg-white/3 border-white/8 hover:bg-white/6'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-100">{s.name}</span>
+                      {!s.isBuiltin && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300">
+                          自定义
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-2 flex flex-wrap items-center gap-1">
+                      {enabledSteps.map((step, idx) => (
+                        <React.Fragment key={step.id}>
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-black/35 text-slate-300 border border-white/8">
+                            {WORD_STEP_META[step.kind].shortLabel}
+                            {step.kind === 'pause'
+                              ? ` ${((step.durationMs ?? 1000) / 1000).toFixed(1)}s`
+                              : step.repeat > 1
+                                ? `×${step.repeat}`
+                                : ''}
+                          </span>
+                          {idx < enabledSteps.length - 1 && (
+                            <span className="text-[10px] text-slate-600">→</span>
+                          )}
+                        </React.Fragment>
+                      ))}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Queue Preview */}
+          <section className="rounded-2xl bg-[#141822] border border-white/8 p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-white">待练词汇预览</h3>
+              <span className="text-xs text-slate-400">显示前 8 个</span>
+            </div>
+
+            {items.length === 0 ? (
+              <div className="py-6 text-center text-xs text-slate-500">
+                当前筛选下暂无单词，可切换筛选条件或去词库导入。
+              </div>
+            ) : (
+              <div className="divide-y divide-white/6 max-h-[240px] overflow-y-auto pr-1">
+                {items.slice(0, 8).map((item) => {
+                  if (!isWordStudyItem(item)) return null;
+                  return (
+                    <div key={item.id} className="py-2 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex items-baseline gap-2">
+                          <span className="text-xs font-semibold text-slate-100">
+                            {item.payload.term}
+                          </span>
+                          {item.payload.phoneticUs && (
+                            <span className="text-[11px] font-mono text-slate-500">
+                              {item.payload.phoneticUs}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-400 truncate">
+                          {item.payload.meaningZh}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {item.masteryStatus === 'hard' && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300">
+                            模糊
+                          </span>
+                        )}
+                        {item.masteryStatus === 'known' && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300">
+                            熟词
+                          </span>
+                        )}
+                        <button
+                          onClick={() => void handleQuickPreviewWord(item.payload)}
+                          title="按当前模板试听该词"
+                          className="p-1.5 rounded-lg text-slate-400 hover:bg-indigo-500/20 hover:text-indigo-200 transition"
+                        >
+                          <Volume2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+};

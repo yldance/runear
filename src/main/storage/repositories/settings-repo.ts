@@ -1,0 +1,48 @@
+import { DEFAULT_APP_SETTINGS, type AppSettings } from '@shared/models/settings';
+import type { LocalDatabase } from '../database';
+
+const SETTINGS_KEY = 'app_settings';
+
+export class SettingsRepository {
+  constructor(private db: LocalDatabase) {}
+
+  get(): AppSettings {
+    const row = this.db.get<{ value_json: string }>('SELECT value_json FROM settings WHERE key = ?', [
+      SETTINGS_KEY,
+    ]);
+    if (!row) return structuredClone(DEFAULT_APP_SETTINGS);
+
+    try {
+      const saved = JSON.parse(row.value_json) as Partial<AppSettings>;
+      return {
+        ...DEFAULT_APP_SETTINGS,
+        ...saved,
+        voices: { ...DEFAULT_APP_SETTINGS.voices, ...(saved.voices ?? {}) },
+        floating: { ...DEFAULT_APP_SETTINGS.floating, ...(saved.floating ?? {}) },
+        shortcuts: { ...DEFAULT_APP_SETTINGS.shortcuts, ...(saved.shortcuts ?? {}) },
+      };
+    } catch {
+      return structuredClone(DEFAULT_APP_SETTINGS);
+    }
+  }
+
+  update(patch: Partial<AppSettings>): AppSettings {
+    const current = this.get();
+    const merged: AppSettings = {
+      ...current,
+      ...patch,
+      voices: { ...current.voices, ...(patch.voices ?? {}) },
+      floating: { ...current.floating, ...(patch.floating ?? {}) },
+      shortcuts: { ...current.shortcuts, ...(patch.shortcuts ?? {}) },
+    };
+
+    const now = Date.now();
+    this.db.run(
+      `INSERT INTO settings (key, value_json, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+      [SETTINGS_KEY, JSON.stringify(merged), now],
+    );
+    return merged;
+  }
+}
