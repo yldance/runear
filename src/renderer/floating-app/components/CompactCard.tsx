@@ -26,12 +26,19 @@ interface CompactCardProps {
   onTogglePopover: () => void;
 }
 
-function sourceBadge(source: AudioSourceKind | null): { label: string; cls: string } | null {
+function sourceBadge(
+  source: AudioSourceKind | null,
+  hostName?: string,
+): { label: string; cls: string } | null {
   switch (source) {
+    case 'human-dict':
+      return { label: '真人', cls: 'bg-emerald-500/20 text-emerald-200 border-emerald-400/30' };
+    case 'openai-tts':
+      return { label: hostName || 'OpenAI', cls: 'bg-violet-500/20 text-violet-200 border-violet-400/30' };
     case 'edge-tts':
-      return { label: 'Edge', cls: 'bg-sky-500/15 text-sky-300 border-sky-400/20' };
+      return { label: hostName || 'HD', cls: 'bg-sky-500/15 text-sky-300 border-sky-400/20' };
     case 'cache':
-      return { label: '缓存', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/20' };
+      return { label: hostName ? `${hostName}·缓存` : '缓存', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/20' };
     case 'macos-say':
       return { label: '离线', cls: 'bg-amber-500/15 text-amber-300 border-amber-400/20' };
     case 'silence':
@@ -51,7 +58,7 @@ export const CompactCard: React.FC<CompactCardProps> = ({
   const isPlaying = snapshot?.status === 'playing' || snapshot?.status === 'loading';
   const item = snapshot?.currentItem ?? null;
   const word = item && isWordStudyItem(item) ? item.payload : null;
-  const badge = sourceBadge(snapshot?.audioSource ?? null);
+  const badge = sourceBadge(snapshot?.audioSource ?? null, snapshot?.activeHostName);
 
   const progressPct =
     snapshot && snapshot.queueLength > 0

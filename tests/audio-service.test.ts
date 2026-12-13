@@ -4,6 +4,8 @@ import path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AudioService } from '@main/audio/audio-service';
 import type { TtsAudioProvider } from '@main/audio/audio-provider';
+import type { HumanDictAudioProvider } from '@main/audio/human-dict-provider';
+import { DEFAULT_APP_SETTINGS } from '@shared/models/settings';
 import type { AudioSegment } from '@shared/models/session';
 
 const tempDirs: string[] = [];
@@ -20,8 +22,24 @@ afterEach(() => {
   }
 });
 
-const sampleSegment: AudioSegment = {
-  id: 'seg-1',
+const sampleSentenceSegment: AudioSegment = {
+  id: 'seg-ex-1',
+  kind: 'tts',
+  stepId: 's4',
+  stepKind: 'example_en',
+  stepLabel: '英文例句',
+  displayText: 'Build resilient systems.',
+  text: 'Build resilient systems.',
+  language: 'en-US',
+  accent: 'en-US',
+  voice: 'en-US-AvaMultilingualNeural',
+  rate: 0.95,
+  repeatIndex: 1,
+  repeatTotal: 1,
+};
+
+const sampleWordSegment: AudioSegment = {
+  id: 'seg-w-1',
   kind: 'tts',
   stepId: 's1',
   stepKind: 'word_en',
@@ -30,14 +48,14 @@ const sampleSegment: AudioSegment = {
   text: 'resilient',
   language: 'en-US',
   accent: 'en-US',
-  voice: 'en-US-AndrewNeural',
+  voice: 'en-US-AvaMultilingualNeural',
   rate: 1.0,
   repeatIndex: 1,
   repeatTotal: 1,
 };
 
 describe('AudioService', () => {
-  it('synthesizes via Edge TTS once and serves subsequent hits directly from local disk cache', async () => {
+  it('synthesizes sentence via Edge HD with native rate and serves subsequent hits from disk cache', async () => {
     const edgeSynth = vi.fn(async (_req, outPath: string) => {
       fs.writeFileSync(outPath, Buffer.alloc(512, 1));
     });
@@ -60,13 +78,15 @@ describe('AudioService', () => {
 
     const service = new AudioService(createTempCacheDir(), { edge, fallback });
 
-    const first = await service.resolveTtsSegment(sampleSegment);
+    const first = await service.resolveTtsSegment(sampleSentenceSegment);
     expect(first.source).toBe('edge-tts');
+    expect(first.nativeRateApplied).toBe(true);
     expect(edgeSynth).toHaveBeenCalledTimes(1);
     expect(fallbackSynth).toHaveBeenCalledTimes(0);
 
-    const second = await service.resolveTtsSegment(sampleSegment);
+    const second = await service.resolveTtsSegment(sampleSentenceSegment);
     expect(second.source).toBe('cache');
+    expect(second.nativeRateApplied).toBe(true);
     expect(second.fileName).toBe(first.fileName);
     expect(edgeSynth).toHaveBeenCalledTimes(1);
 
@@ -75,8 +95,51 @@ describe('AudioService', () => {
     expect(service.getCacheStats().fileCount).toBe(0);
   });
 
-  it('automatically falls back to macOS offline provider when Edge TTS fails', async () => {
+  it('prefers real human dictionary audio for single-word pronunciation when enabled', async () => {
+    const humanFetch = vi.fn(async (_term, _accent, outPath: string) => {
+      fs.writeFileSync(outPath, Buffer.alloc(2048, 7));
+    });
+    const edgeSynth = vi.fn(async (_req, outPath: string) => {
+      fs.writeFileSync(outPath, Buffer.alloc(512, 1));
+    });
+
+    const humanDict = {
+      id: 'human-dict',
+      extension: '.mp3',
+      mimeType: 'audio/mpeg',
+      fetchWordAudio: humanFetch,
+    } as unknown as HumanDictAudioProvider;
+
     const edge: TtsAudioProvider = {
+      id: 'edge-tts',
+      extension: '.mp3',
+      mimeType: 'audio/mpeg',
+      synthesizeToFile: edgeSynth,
+    };
+
+    const service = new AudioService(createTempCacheDir(), { edge, humanDict });
+    service.updateVoiceSettings({
+      ...DEFAULT_APP_SETTINGS.voices,
+      preferHumanWordAudio: true,
+    });
+
+    const first = await service.resolveTtsSegment(sampleWordSegment);
+    expect(first.source).toBe('human-dict');
+    expect(first.nativeRateApplied).toBe(false);
+    expect(humanFetch).toHaveBeenCalledTimes(1);
+    expect(edgeSynth).toHaveBeenCalledTimes(0);
+
+    // Second play hits local cache
+    const second = await service.resolveTtsSegment(sampleWordSegment);
+    expect(second.source).toBe('cache');
+    expect(humanFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses OpenAI TTS when configured and falls back cleanly to macOS offline when all online providers fail', async () => {
+    const openAiSynth = vi.fn(async (_req, outPath: string) => {
+      fs.writeFileSync(outPath, Buffer.alloc(512, 9));
+    });
+    const failingEdge: TtsAudioProvider = {
       id: 'edge-tts',
       extension: '.mp3',
       mimeType: 'audio/mpeg',
@@ -93,15 +156,37 @@ describe('AudioService', () => {
       }),
     };
 
-    const service = new AudioService(createTempCacheDir(), { edge, fallback });
+    const service = new AudioService(createTempCacheDir(), {
+      edge: failingEdge,
+      openai: {
+        id: 'openai-tts',
+        extension: '.mp3',
+        mimeType: 'audio/mpeg',
+        synthesizeToFile: openAiSynth,
+      },
+      fallback,
+    });
 
-    const first = await service.resolveTtsSegment(sampleSegment);
-    expect(first.source).toBe('macos-say');
-    expect(fallback.synthesizeToFile).toHaveBeenCalledTimes(1);
+    // With OpenAI enabled & API key present -> uses OpenAI
+    service.updateVoiceSettings({
+      ...DEFAULT_APP_SETTINGS.voices,
+      engine: 'openai',
+      openai: { ...DEFAULT_APP_SETTINGS.voices.openai, apiKey: 'sk-test-key' },
+    });
+    const openAiRes = await service.resolveTtsSegment(sampleSentenceSegment);
+    expect(openAiRes.source).toBe('openai-tts');
+    expect(openAiRes.nativeRateApplied).toBe(true);
 
-    // Offline cache hit on retry while offline
-    const second = await service.resolveTtsSegment(sampleSegment);
-    expect(second.source).toBe('cache');
+    // Switch back to Edge (failing) -> falls back to macOS say
+    service.updateVoiceSettings({
+      ...DEFAULT_APP_SETTINGS.voices,
+      engine: 'edge',
+    });
+    const offlineRes = await service.resolveTtsSegment({
+      ...sampleSentenceSegment,
+      text: 'Offline fallback check.',
+    });
+    expect(offlineRes.source).toBe('macos-say');
     expect(fallback.synthesizeToFile).toHaveBeenCalledTimes(1);
   });
 });

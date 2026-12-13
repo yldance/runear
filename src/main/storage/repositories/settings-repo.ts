@@ -14,10 +14,22 @@ export class SettingsRepository {
 
     try {
       const saved = JSON.parse(row.value_json) as Partial<AppSettings>;
+      const mergedVoices = {
+        ...DEFAULT_APP_SETTINGS.voices,
+        ...(saved.voices ?? {}),
+        openai: {
+          ...DEFAULT_APP_SETTINGS.voices.openai,
+          ...(saved.voices?.openai ?? {}),
+        },
+      };
+      // Seamless upgrade from legacy non-multilingual default voice to AvaMultilingualNeural
+      if (mergedVoices.enUsVoice === 'en-US-AndrewNeural' && !saved.voices?.engine) {
+        mergedVoices.enUsVoice = DEFAULT_APP_SETTINGS.voices.enUsVoice;
+      }
       return {
         ...DEFAULT_APP_SETTINGS,
         ...saved,
-        voices: { ...DEFAULT_APP_SETTINGS.voices, ...(saved.voices ?? {}) },
+        voices: mergedVoices,
         floating: { ...DEFAULT_APP_SETTINGS.floating, ...(saved.floating ?? {}) },
         shortcuts: { ...DEFAULT_APP_SETTINGS.shortcuts, ...(saved.shortcuts ?? {}) },
       };
@@ -31,7 +43,14 @@ export class SettingsRepository {
     const merged: AppSettings = {
       ...current,
       ...patch,
-      voices: { ...current.voices, ...(patch.voices ?? {}) },
+      voices: {
+        ...current.voices,
+        ...(patch.voices ?? {}),
+        openai: {
+          ...current.voices.openai,
+          ...(patch.voices?.openai ?? {}),
+        },
+      },
       floating: { ...current.floating, ...(patch.floating ?? {}) },
       shortcuts: { ...current.shortcuts, ...(patch.shortcuts ?? {}) },
     };

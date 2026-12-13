@@ -1,7 +1,7 @@
 {
   "name": "runear",
   "productName": "RunEar",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "RunEar (润耳) — Listen quietly, run smoothly. Local-first macOS English listening app with Always-on-Top floating overlay & customizable word playback pipeline",
   "main": "./out/main/index.js",

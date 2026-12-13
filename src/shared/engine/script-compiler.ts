@@ -16,7 +16,11 @@ function clampDuration(ms: number | undefined, fallback = 500): number {
   return Math.max(0, Math.min(10000, Math.floor(ms)));
 }
 
-function resolveEnglishVoice(accent: EnglishAccent | undefined, voices: VoiceSettings): {
+function resolveEnglishVoice(
+  accent: EnglishAccent | undefined,
+  voices: VoiceSettings,
+  usVoiceOverride?: string,
+): {
   language: 'en-US' | 'en-GB';
   accent: EnglishAccent;
   voice: string;
@@ -25,7 +29,7 @@ function resolveEnglishVoice(accent: EnglishAccent | undefined, voices: VoiceSet
   return {
     language: chosen,
     accent: chosen,
-    voice: chosen === 'en-GB' ? voices.enGbVoice : voices.enUsVoice,
+    voice: chosen === 'en-GB' ? voices.enGbVoice : usVoiceOverride || voices.enUsVoice,
   };
 }
 
@@ -46,6 +50,7 @@ function resolveWordStepContent(
   step: PlaybackStep,
   item: Extract<StudyItem, { itemType: 'word' }>,
   voices: VoiceSettings,
+  usVoiceOverride?: string,
 ): {
   text: string;
   displayText: string;
@@ -59,7 +64,7 @@ function resolveWordStepContent(
     case 'word_en': {
       const text = payload.term.trim();
       if (!text) return null;
-      const v = resolveEnglishVoice(step.accent, voices);
+      const v = resolveEnglishVoice(step.accent, voices, usVoiceOverride);
       const phonetic = v.accent === 'en-GB' ? payload.phoneticUk || payload.phoneticUs : payload.phoneticUs || payload.phoneticUk;
       return {
         text,
@@ -73,7 +78,7 @@ function resolveWordStepContent(
     case 'spelling': {
       const text = payload.term.trim();
       if (!text) return null;
-      const v = resolveEnglishVoice(step.accent, voices);
+      const v = resolveEnglishVoice(step.accent, voices, usVoiceOverride);
       return {
         text: buildSpellingText(text),
         displayText: text.split('').join(' · '),
@@ -97,7 +102,7 @@ function resolveWordStepContent(
     case 'meaning_en': {
       const text = payload.meaningEn?.trim() ?? '';
       if (!text) return null;
-      const v = resolveEnglishVoice(step.accent, voices);
+      const v = resolveEnglishVoice(step.accent, voices, usVoiceOverride);
       return {
         text,
         displayText: text,
@@ -110,7 +115,7 @@ function resolveWordStepContent(
     case 'example_en': {
       const text = payload.exampleEn?.trim() ?? '';
       if (!text) return null;
-      const v = resolveEnglishVoice(step.accent, voices);
+      const v = resolveEnglishVoice(step.accent, voices, usVoiceOverride);
       return {
         text,
         displayText: text,
@@ -145,6 +150,7 @@ export function compileStudyItem(
   script: PlaybackScript,
   globalRate: number,
   voices: VoiceSettings,
+  usVoiceOverride?: string,
 ): AudioSegment[] {
   const segments: AudioSegment[] = [];
   let seq = 0;
@@ -176,7 +182,7 @@ export function compileStudyItem(
       continue;
     }
 
-    const content = resolveWordStepContent(step, item, voices);
+    const content = resolveWordStepContent(step, item, voices, usVoiceOverride);
     if (!content) continue;
 
     const repeatTotal = clampRepeat(step.repeat);
@@ -220,7 +226,7 @@ export function compileStudyItem(
   // Fallback: if all enabled steps produced nothing (e.g. only example steps enabled on a word without examples),
   // speak the word term once so the session never gets stuck in an empty loop.
   if (segments.length === 0 && item.payload.term.trim()) {
-    const v = resolveEnglishVoice('en-US', voices);
+    const v = resolveEnglishVoice('en-US', voices, usVoiceOverride);
     segments.push({
       id: `${item.id}:fallback:0`,
       kind: 'tts',

@@ -55,6 +55,7 @@ const api: ElsApi = {
       ipcRenderer.send(IPC_CHANNELS.AUDIO_SEGMENT_ERROR, epoch, segmentId, message),
     getCacheStats: () => ipcRenderer.invoke(IPC_CHANNELS.AUDIO_GET_CACHE_STATS),
     clearCache: () => ipcRenderer.invoke(IPC_CHANNELS.AUDIO_CLEAR_CACHE),
+    previewVoice: (req) => ipcRenderer.invoke(IPC_CHANNELS.AUDIO_PREVIEW_VOICE, req),
   },
   wordbooks: {
     list: () => ipcRenderer.invoke(IPC_CHANNELS.WORDBOOK_LIST),

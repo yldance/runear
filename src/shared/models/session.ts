@@ -21,7 +21,14 @@ export interface ListeningSessionConfig {
   removeKnownFromLoop: boolean;
 }
 
-export type AudioSourceKind = 'cache' | 'edge-tts' | 'macos-say' | 'media-slice' | 'silence';
+export type AudioSourceKind =
+  | 'cache'
+  | 'human-dict'
+  | 'openai-tts'
+  | 'edge-tts'
+  | 'macos-say'
+  | 'media-slice'
+  | 'silence';
 
 export interface AudioSegment {
   id: string;
@@ -73,6 +80,7 @@ export interface PlaybackSnapshot {
   blindMode: boolean;
   isBlindTemporarilyRevealed: boolean;
   audioSource: AudioSourceKind | null;
+  activeHostName: string;
   lastError: string | null;
 }
 

@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { Readable } from 'stream';
 import { app, ipcMain, protocol, shell } from 'electron';
-import { IPC_CHANNELS } from '@shared/ipc/channels';
+import { IPC_CHANNELS, type VoicePreviewRequest } from '@shared/ipc/channels';
 import type { ListeningSessionConfig, LoopMode, SessionFilter } from '@shared/models/session';
 import type { MasteryStatus, WordItemPayload } from '@shared/models/study-item';
 import type { PlaybackScript, PlaybackStep } from '@shared/models/playback-script';
@@ -108,7 +108,7 @@ async function bootstrap(): Promise<void> {
   const initialSettings = settingsRepo.get();
 
   const audioService = new AudioService(audioCacheDir);
-  audioService.setPreferOffline(initialSettings.voices.preferOffline);
+  audioService.updateVoiceSettings(initialSettings.voices);
   registerAudioProtocol(audioService);
 
   const catalogService = new CatalogService(wordbooks, { cacheDir: userDataDir });
@@ -201,6 +201,9 @@ async function bootstrap(): Promise<void> {
   );
   ipcMain.handle(IPC_CHANNELS.AUDIO_GET_CACHE_STATS, () => audioService.getCacheStats());
   ipcMain.handle(IPC_CHANNELS.AUDIO_CLEAR_CACHE, () => audioService.clearCache());
+  ipcMain.handle(IPC_CHANNELS.AUDIO_PREVIEW_VOICE, (_e, req: VoicePreviewRequest) =>
+    coordinator!.previewVoice(req),
+  );
 
   // --- Wordbooks & Items IPC ---
   ipcMain.handle(IPC_CHANNELS.WORDBOOK_LIST, () => wordbooks.listCollections());
@@ -276,7 +279,7 @@ async function bootstrap(): Promise<void> {
   ipcMain.handle(IPC_CHANNELS.SETTINGS_GET, () => settingsRepo.get());
   ipcMain.handle(IPC_CHANNELS.SETTINGS_UPDATE, (_e, patch: Partial<AppSettings>) => {
     const next = settingsRepo.update(patch);
-    audioService.setPreferOffline(next.voices.preferOffline);
+    audioService.updateVoiceSettings(next.voices);
     windowManager!.setFloatingOpacity(next.floating.opacity);
     windowManager!.setFloatingAllWorkspaces(next.floating.visibleOnAllWorkspaces);
     registerShortcutsFromSettings(next);

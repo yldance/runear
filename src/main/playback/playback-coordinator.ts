@@ -9,7 +9,12 @@ import type {
   PlaybackSnapshot,
   PlaybackStatus,
 } from '@shared/models/session';
-import { IPC_CHANNELS } from '@shared/ipc/channels';
+import { IPC_CHANNELS, type VoicePreviewRequest } from '@shared/ipc/channels';
+import {
+  findVoiceDisplayName,
+  OPENAI_PODCAST_VOICES,
+  type VoiceSettings,
+} from '@shared/models/settings';
 import { compileStudyItem } from '@shared/engine/script-compiler';
 import { QueueScheduler } from '@shared/engine/queue-scheduler';
 import type { AudioService } from '../audio/audio-service';
@@ -45,7 +50,9 @@ export class PlaybackCoordinator {
   private blindMode = false;
   private isBlindTemporarilyRevealed = false;
   private audioSource: AudioSourceKind | null = null;
+  private activeHostName = '';
   private lastError: string | null = null;
+  private hostRotationCursor = 0;
 
   private silenceTimer: NodeJS.Timeout | null = null;
   private silenceDeadline = 0;
@@ -109,8 +116,42 @@ export class PlaybackCoordinator {
       blindMode: this.blindMode,
       isBlindTemporarilyRevealed: this.isBlindTemporarilyRevealed,
       audioSource: this.audioSource,
+      activeHostName: this.activeHostName,
       lastError: this.lastError,
     };
+  }
+
+  private pickUsVoiceForItem(voices: VoiceSettings, offset = 0): string {
+    if (voices.engine === 'openai' && voices.openai.apiKey.trim()) {
+      if (voices.rotateUsHosts) {
+        const pool = OPENAI_PODCAST_VOICES.map((v) => v.id);
+        return pool[(this.hostRotationCursor + offset) % pool.length];
+      }
+      return voices.openai.voice || 'coral';
+    }
+
+    if (voices.rotateUsHosts && voices.rotatedUsVoiceIds.length > 0) {
+      return voices.rotatedUsVoiceIds[(this.hostRotationCursor + offset) % voices.rotatedUsVoiceIds.length];
+    }
+    return voices.enUsVoice;
+  }
+
+  async previewVoice(req: VoicePreviewRequest): Promise<void> {
+    this.stopInternal(true);
+    const appSettings = this.settings.get();
+    this.audioService.updateVoiceSettings(appSettings.voices);
+
+    const previewEpoch = ++this.epoch;
+    await this.windowManager.ensureAudioHostReady();
+    const resolved = await this.audioService.resolveVoicePreview(req);
+    if (previewEpoch !== this.epoch) return;
+
+    await this.windowManager.sendToAudioHost(IPC_CHANNELS.AUDIO_PLAY_SEGMENT, {
+      epoch: previewEpoch,
+      segmentId: `voice-preview-${Date.now()}`,
+      audioUrl: this.audioService.buildMediaUrl(resolved.fileName),
+      playbackRate: 1.0,
+    });
   }
 
   private emitSnapshot(): void {
@@ -478,23 +519,40 @@ export class PlaybackCoordinator {
     await this.windowManager.sendToAudioHost(IPC_CHANNELS.AUDIO_STOP);
 
     const appSettings = this.settings.get();
-    this.audioService.setPreferOffline(appSettings.voices.preferOffline);
+    this.audioService.updateVoiceSettings(appSettings.voices);
 
-    this.segments = compileStudyItem(item, this.activeScript, this.globalRate, appSettings.voices);
+    const chosenUsVoice = this.pickUsVoiceForItem(appSettings.voices, 0);
+    this.hostRotationCursor += 1;
+
+    this.segments = compileStudyItem(
+      item,
+      this.activeScript,
+      this.globalRate,
+      appSettings.voices,
+      chosenUsVoice,
+    );
     this.segmentIndex = 0;
     this.lastError = null;
+    this.activeHostName = findVoiceDisplayName(chosenUsVoice);
 
     if (!this.isPreview) {
       const updated = this.wordbooks.recordListen(item.id);
       if (updated) this.scheduler.updateItemInQueue(updated);
     }
 
-    // Background prefetch next 2 upcoming items so transitions are instant
+    // Background prefetch next 2 upcoming items with their upcoming rotated voices
     const upcoming = this.scheduler.peekUpcoming(2);
-    for (const nextItem of upcoming) {
-      const nextSegs = compileStudyItem(nextItem, this.activeScript, this.globalRate, appSettings.voices);
+    upcoming.forEach((nextItem, idx) => {
+      const nextVoice = this.pickUsVoiceForItem(appSettings.voices, idx);
+      const nextSegs = compileStudyItem(
+        nextItem,
+        this.activeScript!,
+        this.globalRate,
+        appSettings.voices,
+        nextVoice,
+      );
       this.audioService.prefetchSegments(nextSegs, 2);
-    }
+    });
 
     await this.playSegmentAt(currentEpoch, 0);
   }
@@ -533,6 +591,12 @@ export class PlaybackCoordinator {
 
       this.status = 'playing';
       this.audioSource = resolved.source;
+      this.activeHostName =
+        resolved.source === 'human-dict'
+          ? '真人词典'
+          : seg.voice
+            ? findVoiceDisplayName(seg.voice)
+            : '';
       this.lastError = null;
       this.emitSnapshot();
 
@@ -540,7 +604,8 @@ export class PlaybackCoordinator {
         epoch: currentEpoch,
         segmentId: seg.id,
         audioUrl: this.audioService.buildMediaUrl(resolved.fileName),
-        playbackRate: seg.rate,
+        // When neural TTS already synthesized at the exact target rate, play at 1.0x for zero DSP distortion!
+        playbackRate: resolved.nativeRateApplied ? 1.0 : seg.rate,
       });
     } catch (err) {
       if (currentEpoch !== this.epoch) return;

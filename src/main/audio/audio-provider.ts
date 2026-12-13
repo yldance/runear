@@ -4,6 +4,7 @@ export interface TtsSynthesisRequest {
   text: string;
   voice: string;
   language: 'en-US' | 'en-GB' | 'zh-CN';
+  rate?: number; // 0.6..1.5
 }
 
 export interface AudioResolveResult {
@@ -11,10 +12,15 @@ export interface AudioResolveResult {
   fileName: string;
   mimeType: string;
   source: Exclude<AudioSourceKind, 'silence'>;
+  /**
+   * True when the audio file was already synthesized at the requested rate
+   * natively by the neural TTS engine (so HTML5 <audio> plays at 1.0x with zero DSP artifacts).
+   */
+  nativeRateApplied: boolean;
 }
 
 export interface TtsAudioProvider {
-  readonly id: 'edge-tts' | 'macos-say';
+  readonly id: 'edge-tts' | 'openai-tts' | 'macos-say';
   readonly extension: '.mp3' | '.m4a';
   readonly mimeType: string;
   synthesizeToFile(request: TtsSynthesisRequest, outputFilePath: string): Promise<void>;

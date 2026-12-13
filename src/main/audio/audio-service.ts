@@ -1,28 +1,48 @@
 import type { AudioSegment } from '@shared/models/session';
-import type { AudioCacheStats } from '@shared/ipc/channels';
+import type { AudioCacheStats, VoicePreviewRequest } from '@shared/ipc/channels';
+import { DEFAULT_APP_SETTINGS, type VoiceSettings } from '@shared/models/settings';
 import type { AudioResolveResult, TtsAudioProvider, TtsSynthesisRequest } from './audio-provider';
 import { AudioCacheStore } from './cache-store';
 import { EdgeTtsProvider } from './edge-tts-provider';
+import { HumanDictAudioProvider } from './human-dict-provider';
+import { OpenAiTtsProvider } from './openai-tts-provider';
 import { MacOsSayProvider } from './macos-say-provider';
+
+function normalizeRateKey(rate: number | undefined): string {
+  return Math.max(0.5, Math.min(2.0, Number((rate ?? 1.0).toFixed(2)))).toFixed(2);
+}
 
 export class AudioService {
   private readonly cache: AudioCacheStore;
   private readonly edgeProvider: TtsAudioProvider;
+  private readonly openAiProvider: TtsAudioProvider;
+  private readonly humanDictProvider: HumanDictAudioProvider;
   private readonly fallbackProvider: TtsAudioProvider;
   private readonly inflight = new Map<string, Promise<AudioResolveResult>>();
-  private preferOffline = false;
+  private voiceSettings: VoiceSettings = structuredClone(DEFAULT_APP_SETTINGS.voices);
 
   constructor(
     cacheDir: string,
-    providers?: { edge?: TtsAudioProvider; fallback?: TtsAudioProvider },
+    providers?: {
+      edge?: TtsAudioProvider;
+      openai?: TtsAudioProvider;
+      humanDict?: HumanDictAudioProvider;
+      fallback?: TtsAudioProvider;
+    },
   ) {
     this.cache = new AudioCacheStore(cacheDir);
-    this.edgeProvider = providers?.edge ?? new EdgeTtsProvider(6000);
+    this.edgeProvider = providers?.edge ?? new EdgeTtsProvider(8000);
+    this.openAiProvider = providers?.openai ?? new OpenAiTtsProvider(() => this.voiceSettings.openai);
+    this.humanDictProvider = providers?.humanDict ?? new HumanDictAudioProvider(4500);
     this.fallbackProvider = providers?.fallback ?? new MacOsSayProvider();
   }
 
+  updateVoiceSettings(voices: VoiceSettings): void {
+    this.voiceSettings = structuredClone(voices);
+  }
+
   setPreferOffline(preferOffline: boolean): void {
-    this.preferOffline = preferOffline;
+    this.voiceSettings.preferOffline = preferOffline;
   }
 
   getCacheFilePath(fileName: string): string {
@@ -41,20 +61,174 @@ export class AudioService {
     return this.cache.clear();
   }
 
+  async resolveVoicePreview(req: VoicePreviewRequest): Promise<AudioResolveResult> {
+    const text = req.text.trim();
+    if (!text) throw new Error('试听文本为空');
+
+    if (req.engine === 'openai') {
+      return this.resolveViaOpenAi({
+        text,
+        voice: req.voice,
+        language: req.language,
+        rate: 1.0,
+      });
+    }
+
+    return this.resolveViaEdgeWithFallback({
+      text,
+      voice: req.voice,
+      language: req.language,
+      rate: 1.0,
+    });
+  }
+
   async resolveTtsSegment(segment: AudioSegment): Promise<AudioResolveResult> {
     if (segment.kind !== 'tts' || !segment.text || !segment.voice || !segment.language) {
       throw new Error(`Invalid TTS segment: ${segment.id}`);
+    }
+
+    // 1. Optional real human studio dictionary audio for single-word pronunciation
+    if (
+      !this.voiceSettings.preferOffline &&
+      this.voiceSettings.preferHumanWordAudio &&
+      segment.stepKind === 'word_en' &&
+      (segment.language === 'en-US' || segment.language === 'en-GB')
+    ) {
+      const humanResult = await this.tryResolveHumanWord(segment.text, segment.language);
+      if (humanResult) return humanResult;
     }
 
     const req: TtsSynthesisRequest = {
       text: segment.text,
       voice: segment.voice,
       language: segment.language,
+      rate: segment.rate,
     };
 
+    // 2. Optional OpenAI Podcast TTS (if selected and API key provided)
+    if (
+      !this.voiceSettings.preferOffline &&
+      this.voiceSettings.engine === 'openai' &&
+      this.voiceSettings.openai.apiKey.trim()
+    ) {
+      try {
+        const openaiVoice =
+          segment.language === 'en-US' || segment.language === 'en-GB'
+            ? segment.voice.startsWith('en-')
+              ? this.voiceSettings.openai.voice
+              : segment.voice
+            : this.voiceSettings.openai.voice;
+        return await this.resolveViaOpenAi({ ...req, voice: openaiVoice });
+      } catch (err) {
+        console.warn('[AudioService] OpenAI TTS failed, falling back to Edge HD:', (err as Error).message);
+      }
+    }
+
+    // 3. Default HD 96kbps Edge Neural TTS with native prosody rate + macOS offline fallback
+    return this.resolveViaEdgeWithFallback(req);
+  }
+
+  private async tryResolveHumanWord(
+    term: string,
+    accent: 'en-US' | 'en-GB',
+  ): Promise<AudioResolveResult | null> {
+    const fileName = this.cache.buildFileName(
+      this.humanDictProvider.id,
+      accent,
+      term.toLowerCase(),
+      this.humanDictProvider.extension,
+    );
+    const filePath = this.cache.getFilePath(fileName);
+
+    if (this.cache.has(fileName)) {
+      return {
+        filePath,
+        fileName,
+        mimeType: this.humanDictProvider.mimeType,
+        source: 'cache',
+        nativeRateApplied: false,
+      };
+    }
+
+    const dedupeKey = `human:${accent}:${term.toLowerCase()}`;
+    const existing = this.inflight.get(dedupeKey);
+    if (existing) {
+      try {
+        return await existing;
+      } catch {
+        return null;
+      }
+    }
+
+    const task = (async (): Promise<AudioResolveResult> => {
+      await this.humanDictProvider.fetchWordAudio(term, accent, filePath);
+      return {
+        filePath,
+        fileName,
+        mimeType: this.humanDictProvider.mimeType,
+        source: 'human-dict',
+        nativeRateApplied: false,
+      };
+    })().finally(() => {
+      this.inflight.delete(dedupeKey);
+    });
+
+    this.inflight.set(dedupeKey, task);
+    try {
+      return await task;
+    } catch {
+      return null;
+    }
+  }
+
+  private async resolveViaOpenAi(req: TtsSynthesisRequest): Promise<AudioResolveResult> {
+    const model = this.voiceSettings.openai.model || 'gpt-4o-mini-tts';
+    const rateKey = normalizeRateKey(req.rate);
+    const fileName = this.cache.buildFileName(
+      'openai-tts',
+      `${model}|${req.voice}|${rateKey}`,
+      req.text,
+      this.openAiProvider.extension,
+    );
+    const filePath = this.cache.getFilePath(fileName);
+
+    if (this.cache.has(fileName)) {
+      return {
+        filePath,
+        fileName,
+        mimeType: this.openAiProvider.mimeType,
+        source: 'cache',
+        nativeRateApplied: true,
+      };
+    }
+
+    const dedupeKey = `openai:${model}:${req.voice}:${rateKey}:${req.text}`;
+    const existing = this.inflight.get(dedupeKey);
+    if (existing) return existing;
+
+    const task = (async (): Promise<AudioResolveResult> => {
+      await this.openAiProvider.synthesizeToFile(req, filePath);
+      return {
+        filePath,
+        fileName,
+        mimeType: this.openAiProvider.mimeType,
+        source: 'openai-tts',
+        nativeRateApplied: true,
+      };
+    })().finally(() => {
+      this.inflight.delete(dedupeKey);
+    });
+
+    this.inflight.set(dedupeKey, task);
+    return task;
+  }
+
+  private async resolveViaEdgeWithFallback(req: TtsSynthesisRequest): Promise<AudioResolveResult> {
+    const rateKey = normalizeRateKey(req.rate);
+    // Prefix "edge96" ensures upgraded 96kbps + native-prosody audio is cleanly separated from legacy 48kbps cache
     const edgeFileName = this.cache.buildFileName(
-      this.edgeProvider.id,
-      req.voice,
+      'edge96',
+      `${req.voice}|${rateKey}`,
       req.text,
       this.edgeProvider.extension,
     );
@@ -65,42 +239,43 @@ export class AudioService {
       this.fallbackProvider.extension,
     );
 
-    // 1. Always prefer existing cached Edge Neural TTS audio (instant & offline!)
-    if (!this.preferOffline && this.cache.has(edgeFileName)) {
+    if (!this.voiceSettings.preferOffline && this.cache.has(edgeFileName)) {
       return {
         filePath: this.cache.getFilePath(edgeFileName),
         fileName: edgeFileName,
         mimeType: this.edgeProvider.mimeType,
         source: 'cache',
+        nativeRateApplied: true,
       };
     }
 
-    if (this.preferOffline && this.cache.has(offlineFileName)) {
+    if (this.voiceSettings.preferOffline && this.cache.has(offlineFileName)) {
       return {
         filePath: this.cache.getFilePath(offlineFileName),
         fileName: offlineFileName,
         mimeType: this.fallbackProvider.mimeType,
         source: 'cache',
+        nativeRateApplied: false,
       };
     }
 
-    const dedupeKey = `${this.preferOffline ? 'offline' : 'edge'}:${req.voice}:${req.text}`;
+    const dedupeKey = `${this.voiceSettings.preferOffline ? 'offline' : 'edge96'}:${req.voice}:${rateKey}:${req.text}`;
     const existingPromise = this.inflight.get(dedupeKey);
     if (existingPromise) return existingPromise;
 
-    const task = this.synthesizeWithFallback(req, edgeFileName, offlineFileName).finally(() => {
+    const task = this.synthesizeEdgeOrOffline(req, edgeFileName, offlineFileName).finally(() => {
       this.inflight.delete(dedupeKey);
     });
     this.inflight.set(dedupeKey, task);
     return task;
   }
 
-  private async synthesizeWithFallback(
+  private async synthesizeEdgeOrOffline(
     req: TtsSynthesisRequest,
     edgeFileName: string,
     offlineFileName: string,
   ): Promise<AudioResolveResult> {
-    if (!this.preferOffline) {
+    if (!this.voiceSettings.preferOffline) {
       const edgePath = this.cache.getFilePath(edgeFileName);
       try {
         await this.edgeProvider.synthesizeToFile(req, edgePath);
@@ -109,13 +284,13 @@ export class AudioService {
           fileName: edgeFileName,
           mimeType: this.edgeProvider.mimeType,
           source: 'edge-tts',
+          nativeRateApplied: true,
         };
       } catch (err) {
         console.warn('[AudioService] Edge TTS failed, falling back to macOS say:', (err as Error).message);
       }
     }
 
-    // Fallback to macOS native offline speech (also cached!)
     const offlinePath = this.cache.getFilePath(offlineFileName);
     if (this.cache.has(offlineFileName)) {
       return {
@@ -123,6 +298,7 @@ export class AudioService {
         fileName: offlineFileName,
         mimeType: this.fallbackProvider.mimeType,
         source: 'cache',
+        nativeRateApplied: false,
       };
     }
 
@@ -132,12 +308,10 @@ export class AudioService {
       fileName: offlineFileName,
       mimeType: this.fallbackProvider.mimeType,
       source: 'macos-say',
+      nativeRateApplied: false,
     };
   }
 
-  /**
-   * Fire-and-forget background prefetcher for upcoming words in the queue.
-   */
   prefetchSegments(segments: AudioSegment[], concurrency = 2): void {
     const ttsSegments = segments.filter((s) => s.kind === 'tts');
     if (ttsSegments.length === 0) return;
@@ -149,7 +323,7 @@ export class AudioService {
         try {
           await this.resolveTtsSegment(seg);
         } catch {
-          // Prefetch errors are non-fatal; playback will retry or fallback if needed
+          // Non-fatal prefetch error
         }
       }
     };

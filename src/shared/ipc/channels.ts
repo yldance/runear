@@ -14,7 +14,7 @@ import type {
   PlaybackSnapshot,
   SessionFilter,
 } from '../models/session';
-import type { AppSettings, FloatingMode } from '../models/settings';
+import type { AppSettings, FloatingMode, TtsEngineKind } from '../models/settings';
 import type { CatalogFetchResult, InstallPackResult } from '../models/catalog';
 
 export const IPC_CHANNELS = {
@@ -47,6 +47,7 @@ export const IPC_CHANNELS = {
   AUDIO_SEGMENT_ERROR: 'audio:segment-error',
   AUDIO_GET_CACHE_STATS: 'audio:get-cache-stats',
   AUDIO_CLEAR_CACHE: 'audio:clear-cache',
+  AUDIO_PREVIEW_VOICE: 'audio:preview-voice',
 
   // Wordbooks & Study Items
   WORDBOOK_LIST: 'wordbook:list',
@@ -92,6 +93,13 @@ export interface ImportWordsResult {
   errors: string[];
 }
 
+export interface VoicePreviewRequest {
+  engine: TtsEngineKind;
+  voice: string;
+  language: 'en-US' | 'en-GB' | 'zh-CN';
+  text: string;
+}
+
 export interface AudioCacheStats {
   fileCount: number;
   totalBytes: number;
@@ -128,6 +136,7 @@ export interface ElsApi {
     notifyError: (epoch: number, segmentId: string, message: string) => void;
     getCacheStats: () => Promise<AudioCacheStats>;
     clearCache: () => Promise<AudioCacheStats>;
+    previewVoice: (req: VoicePreviewRequest) => Promise<void>;
   };
   wordbooks: {
     list: () => Promise<CollectionWithStats[]>;

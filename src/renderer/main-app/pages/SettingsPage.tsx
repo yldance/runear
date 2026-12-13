@@ -1,6 +1,24 @@
 import React, { useEffect, useState } from 'react';
-import { HardDrive, Keyboard, PictureInPicture2, Trash2, Volume2 } from 'lucide-react';
-import { EDGE_VOICE_OPTIONS, type AppSettings } from '@shared/models/settings';
+import {
+  Check,
+  HardDrive,
+  Keyboard,
+  Loader2,
+  Mic,
+  PictureInPicture2,
+  Shuffle,
+  Sparkles,
+  Trash2,
+  Volume2,
+} from 'lucide-react';
+import {
+  EDGE_VOICE_OPTIONS,
+  OPENAI_PODCAST_VOICES,
+  US_PODCAST_VOICES,
+  type AppSettings,
+  type TtsEngineKind,
+  type VoiceProfile,
+} from '@shared/models/settings';
 import type { AudioCacheStats } from '@shared/ipc/channels';
 
 function formatBytes(bytes: number): string {
@@ -13,6 +31,8 @@ export const SettingsPage: React.FC = () => {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [cacheStats, setCacheStats] = useState<AudioCacheStats | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [previewingVoiceId, setPreviewingVoiceId] = useState<string | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
 
   useEffect(() => {
     void window.elsApi.settings.get().then(setSettings);
@@ -31,64 +51,349 @@ export const SettingsPage: React.FC = () => {
     setCacheStats(next);
   };
 
+  const handlePreviewVoice = async (engine: TtsEngineKind, profile: VoiceProfile): Promise<void> => {
+    setPreviewError(null);
+    setPreviewingVoiceId(profile.id);
+    try {
+      await window.elsApi.audioHost.previewVoice({
+        engine,
+        voice: profile.id,
+        language: 'en-US',
+        text: profile.sampleSentence,
+      });
+    } catch (err) {
+      setPreviewError(`试听 ${profile.name} 失败：${(err as Error).message}`);
+    } finally {
+      setPreviewingVoiceId(null);
+    }
+  };
+
+  const toggleRotatedHost = (voiceId: string): void => {
+    if (!settings) return;
+    const current = settings.voices.rotatedUsVoiceIds;
+    const exists = current.includes(voiceId);
+    // Keep at least 1 voice in rotation pool
+    if (exists && current.length <= 1) return;
+    const nextIds = exists ? current.filter((id) => id !== voiceId) : [...current, voiceId];
+    void updateSettings({
+      voices: { ...settings.voices, rotatedUsVoiceIds: nextIds },
+    });
+  };
+
   if (!settings) return null;
 
+  const isOpenAi = settings.voices.engine === 'openai';
+
   return (
-    <div className="max-w-3xl mx-auto space-y-5">
+    <div className="max-w-4xl mx-auto space-y-5">
       {savedNotice && (
         <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/30 px-4 py-2 text-xs text-emerald-200">
           设置已自动保存并即时生效
         </div>
       )}
 
-      {/* Voice Settings */}
+      {/* American Podcast Host Studio */}
       <section className="rounded-2xl bg-[#141822] border border-white/8 p-5 space-y-4">
-        <div className="flex items-center gap-2 text-sm font-semibold text-white">
-          <Volume2 className="w-4 h-4 text-indigo-300" />
-          语音引擎与人声配置（Edge Neural TTS + macOS 离线兜底）
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-2 text-sm font-semibold text-white">
+              <Mic className="w-4 h-4 text-indigo-300" />
+              美式播客主播团（自然美音 · 96kbps 高清 · 原生神经语速）
+            </div>
+            <p className="text-[11px] text-slate-400">
+              已消除前端变速机械失真，可直接点击 🔊 试听每位美式主播的真实语感，挑选最顺耳的声音。
+            </p>
+          </div>
+
+          {/* Engine Toggle */}
+          <div className="inline-flex rounded-xl bg-black/35 border border-white/10 p-1 text-xs">
+            <button
+              onClick={() =>
+                void updateSettings({ voices: { ...settings.voices, engine: 'edge' } })
+              }
+              className={`px-3 py-1 rounded-lg font-medium transition ${
+                !isOpenAi
+                  ? 'bg-indigo-500 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              免费高清美音（推荐）
+            </button>
+            <button
+              onClick={() =>
+                void updateSettings({ voices: { ...settings.voices, engine: 'openai' } })
+              }
+              className={`px-3 py-1 rounded-lg font-medium flex items-center gap-1 transition ${
+                isOpenAi
+                  ? 'bg-indigo-500 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Sparkles className="w-3 h-3" />
+              OpenAI 顶配播客
+            </button>
+          </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-          <label className="space-y-1.5">
-            <span className="text-slate-400">美式英语 (en-US)</span>
-            <select
-              value={settings.voices.enUsVoice}
+        {/* Realism Boost Toggles */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+          <label className="flex items-start gap-2.5 p-3 rounded-xl bg-white/4 border border-white/8 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={settings.voices.preferHumanWordAudio}
               onChange={(e) =>
                 void updateSettings({
-                  voices: { ...settings.voices, enUsVoice: e.target.value },
+                  voices: { ...settings.voices, preferHumanWordAudio: e.target.checked },
                 })
               }
-              className="w-full rounded-xl bg-black/30 border border-white/10 px-3 py-2 text-slate-100"
-            >
-              {EDGE_VOICE_OPTIONS['en-US'].map((v) => (
-                <option key={v.id} value={v.id} className="bg-slate-900">
-                  {v.label}
-                </option>
-              ))}
-            </select>
+              className="accent-indigo-500 mt-0.5"
+            />
+            <div>
+              <div className="font-medium text-slate-100">单词读音优先使用「真人母语录音」</div>
+              <div className="text-[11px] text-slate-400 mt-0.5">
+                单字播报走词典真人录音，例句走高清美式播客语音，听感更真实。
+              </div>
+            </div>
           </label>
 
-          <label className="space-y-1.5">
-            <span className="text-slate-400">英式英语 (en-GB)</span>
-            <select
-              value={settings.voices.enGbVoice}
+          <label className="flex items-start gap-2.5 p-3 rounded-xl bg-white/4 border border-white/8 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={settings.voices.rotateUsHosts}
               onChange={(e) =>
                 void updateSettings({
-                  voices: { ...settings.voices, enGbVoice: e.target.value },
+                  voices: { ...settings.voices, rotateUsHosts: e.target.checked },
                 })
               }
-              className="w-full rounded-xl bg-black/30 border border-white/10 px-3 py-2 text-slate-100"
-            >
-              {EDGE_VOICE_OPTIONS['en-GB'].map((v) => (
-                <option key={v.id} value={v.id} className="bg-slate-900">
-                  {v.label}
-                </option>
-              ))}
-            </select>
+              className="accent-indigo-500 mt-0.5"
+            />
+            <div>
+              <div className="font-medium text-slate-100 flex items-center gap-1.5">
+                <Shuffle className="w-3.5 h-3.5 text-sky-300" />
+                美式主播自动轮换（像多人播客）
+              </div>
+              <div className="text-[11px] text-slate-400 mt-0.5">
+                每换一个单词自动切换不同美式男女主播，听久不腻、顺便适应多元美音。
+              </div>
+            </div>
           </label>
+        </div>
 
-          <label className="space-y-1.5">
-            <span className="text-slate-400">中文播报 (zh-CN)</span>
+        {previewError && (
+          <div className="rounded-xl bg-rose-500/15 border border-rose-500/30 px-3.5 py-2 text-xs text-rose-200">
+            {previewError}
+          </div>
+        )}
+
+        {/* OpenAI API Config (when OpenAI engine selected) */}
+        {isOpenAi && (
+          <div className="rounded-xl bg-black/25 border border-indigo-400/25 p-4 space-y-3 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-indigo-200">OpenAI / 兼容 API 语音配置（本地缓存，同一句仅合成一次）</span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+              <label className="space-y-1">
+                <span className="text-[11px] text-slate-400">API Key *</span>
+                <input
+                  type="password"
+                  value={settings.voices.openai.apiKey}
+                  onChange={(e) =>
+                    void updateSettings({
+                      voices: {
+                        ...settings.voices,
+                        openai: { ...settings.voices.openai, apiKey: e.target.value },
+                      },
+                    })
+                  }
+                  placeholder="sk-..."
+                  className="w-full rounded-lg bg-black/40 border border-white/10 px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-indigo-400"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] text-slate-400">Base URL（支持中转站）</span>
+                <input
+                  value={settings.voices.openai.baseUrl}
+                  onChange={(e) =>
+                    void updateSettings({
+                      voices: {
+                        ...settings.voices,
+                        openai: { ...settings.voices.openai, baseUrl: e.target.value },
+                      },
+                    })
+                  }
+                  placeholder="https://api.openai.com/v1"
+                  className="w-full rounded-lg bg-black/40 border border-white/10 px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-indigo-400"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] text-slate-400">语音模型</span>
+                <select
+                  value={settings.voices.openai.model}
+                  onChange={(e) =>
+                    void updateSettings({
+                      voices: {
+                        ...settings.voices,
+                        openai: { ...settings.voices.openai, model: e.target.value },
+                      },
+                    })
+                  }
+                  className="w-full rounded-lg bg-black/40 border border-white/10 px-2.5 py-1.5 text-slate-100"
+                >
+                  <option value="gpt-4o-mini-tts" className="bg-slate-900">
+                    gpt-4o-mini-tts（最自然 · 支持播客语气指令）
+                  </option>
+                  <option value="tts-1-hd" className="bg-slate-900">
+                    tts-1-hd（高清）
+                  </option>
+                  <option value="tts-1" className="bg-slate-900">
+                    tts-1（极速）
+                  </option>
+                </select>
+              </label>
+            </div>
+            <label className="block space-y-1">
+              <span className="text-[11px] text-slate-400">主播语气指令（仅 gpt-4o-mini-tts 生效）</span>
+              <input
+                value={settings.voices.openai.instructions}
+                onChange={(e) =>
+                  void updateSettings({
+                    voices: {
+                      ...settings.voices,
+                      openai: { ...settings.voices.openai, instructions: e.target.value },
+                    },
+                  })
+                }
+                className="w-full rounded-lg bg-black/40 border border-white/10 px-2.5 py-1.5 text-slate-200 focus:outline-none focus:border-indigo-400"
+              />
+            </label>
+          </div>
+        )}
+
+        {/* Voice Profile Cards Grid */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between text-[11px] text-slate-400">
+            <span>
+              {isOpenAi
+                ? '选择 OpenAI 美式播客主播（填好 Key 后即可点击 🔊 试听）'
+                : settings.voices.rotateUsHosts
+                  ? `勾选参与轮换的美式主播（已选 ${settings.voices.rotatedUsVoiceIds.length} 位），点卡片设为主主播`
+                  : '点击卡片切换默认美式主播，点击 🔊 立即试听真实播客例句'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {(isOpenAi ? OPENAI_PODCAST_VOICES : US_PODCAST_VOICES).map((profile) => {
+              const isPrimary = isOpenAi
+                ? settings.voices.openai.voice === profile.id
+                : settings.voices.enUsVoice === profile.id;
+              const isInRotation =
+                !isOpenAi && settings.voices.rotatedUsVoiceIds.includes(profile.id);
+              const isPreviewing = previewingVoiceId === profile.id;
+
+              return (
+                <div
+                  key={profile.id}
+                  onClick={() => {
+                    if (isOpenAi) {
+                      void updateSettings({
+                        voices: {
+                          ...settings.voices,
+                          openai: { ...settings.voices.openai, voice: profile.id },
+                        },
+                      });
+                    } else {
+                      void updateSettings({
+                        voices: { ...settings.voices, enUsVoice: profile.id },
+                      });
+                    }
+                  }}
+                  className={`p-3 rounded-xl border cursor-pointer transition flex flex-col justify-between gap-2 ${
+                    isPrimary
+                      ? 'bg-indigo-500/16 border-indigo-400/50'
+                      : 'bg-white/[0.03] border-white/8 hover:bg-white/[0.06]'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-bold text-white">{profile.name}</span>
+                        <span
+                          className={`text-[10px] px-1.5 py-0.2 rounded ${
+                            profile.gender === 'female'
+                              ? 'bg-pink-500/15 text-pink-200'
+                              : 'bg-sky-500/15 text-sky-200'
+                          }`}
+                        >
+                          {profile.gender === 'female' ? '女' : '男'}
+                        </span>
+                        <span className="text-[10px] px-1.5 py-0.2 rounded bg-white/8 text-slate-300">
+                          {profile.style}
+                        </span>
+                        {profile.recommended && (
+                          <span className="text-[9.5px] px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-300">
+                            推荐
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-400 mt-1 leading-relaxed">
+                        {profile.tagline}
+                      </p>
+                    </div>
+
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handlePreviewVoice(isOpenAi ? 'openai' : 'edge', profile);
+                      }}
+                      disabled={previewingVoiceId !== null}
+                      title={`试听 ${profile.name}`}
+                      className="shrink-0 flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/8 hover:bg-indigo-500/30 border border-white/10 text-[11px] text-slate-200 transition disabled:opacity-50"
+                    >
+                      {isPreviewing ? (
+                        <Loader2 className="w-3 h-3 animate-spin text-indigo-300" />
+                      ) : (
+                        <Volume2 className="w-3 h-3 text-indigo-300" />
+                      )}
+                      试听
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between pt-1 border-t border-white/6 text-[10.5px]">
+                    <span className={isPrimary ? 'text-indigo-300 font-medium flex items-center gap-1' : 'text-slate-500'}>
+                      {isPrimary ? (
+                        <>
+                          <Check className="w-3 h-3" /> 当前默认主主播
+                        </>
+                      ) : (
+                        '点卡片设为主主播'
+                      )}
+                    </span>
+
+                    {!isOpenAi && settings.voices.rotateUsHosts && (
+                      <label
+                        onClick={(e) => e.stopPropagation()}
+                        className="flex items-center gap-1.5 text-slate-300 cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={isInRotation}
+                          onChange={() => toggleRotatedHost(profile.id)}
+                          className="accent-sky-400"
+                        />
+                        加入轮换
+                      </label>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Chinese Voice + Offline fallback */}
+        <div className="pt-2 border-t border-white/8 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <label className="flex items-center gap-2 text-slate-300">
+            <span className="text-slate-400">中文释义音色</span>
             <select
               value={settings.voices.zhCnVoice}
               onChange={(e) =>
@@ -96,7 +401,7 @@ export const SettingsPage: React.FC = () => {
                   voices: { ...settings.voices, zhCnVoice: e.target.value },
                 })
               }
-              className="w-full rounded-xl bg-black/30 border border-white/10 px-3 py-2 text-slate-100"
+              className="rounded-lg bg-black/30 border border-white/10 px-2.5 py-1 text-slate-100"
             >
               {EDGE_VOICE_OPTIONS['zh-CN'].map((v) => (
                 <option key={v.id} value={v.id} className="bg-slate-900">
@@ -105,21 +410,21 @@ export const SettingsPage: React.FC = () => {
               ))}
             </select>
           </label>
-        </div>
 
-        <label className="flex items-center gap-2.5 text-xs text-slate-300 pt-1 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={settings.voices.preferOffline}
-            onChange={(e) =>
-              void updateSettings({
-                voices: { ...settings.voices, preferOffline: e.target.checked },
-              })
-            }
-            className="accent-indigo-500"
-          />
-          <span>强制优先使用纯离线 macOS 系统语音（断网环境下默认也会自动降级）</span>
-        </label>
+          <label className="flex items-center gap-2 text-slate-400 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={settings.voices.preferOffline}
+              onChange={(e) =>
+                void updateSettings({
+                  voices: { ...settings.voices, preferOffline: e.target.checked },
+                })
+              }
+              className="accent-indigo-500"
+            />
+            <span>强制纯离线 macOS 语音（断网时默认也会自动兜底）</span>
+          </label>
+        </div>
       </section>
 
       {/* Floating Window Settings */}
