@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { Readable } from 'stream';
-import { app, ipcMain, protocol } from 'electron';
+import { app, ipcMain, protocol, shell } from 'electron';
 import { IPC_CHANNELS } from '@shared/ipc/channels';
 import type { ListeningSessionConfig, LoopMode, SessionFilter } from '@shared/models/session';
 import type { MasteryStatus, WordItemPayload } from '@shared/models/study-item';
@@ -13,6 +13,7 @@ import { WordbookRepository } from './storage/repositories/wordbook-repo';
 import { ScriptRepository } from './storage/repositories/script-repo';
 import { SettingsRepository } from './storage/repositories/settings-repo';
 import { AudioService } from './audio/audio-service';
+import { CatalogService, DEFAULT_CONTRIBUTE_URL } from './catalog/catalog-service';
 import { WindowManager } from './windows/window-manager';
 import { GlobalShortcutManager } from './shortcuts/shortcut-manager';
 import { PlaybackCoordinator } from './playback/playback-coordinator';
@@ -97,6 +98,8 @@ async function bootstrap(): Promise<void> {
   const audioService = new AudioService(audioCacheDir);
   audioService.setPreferOffline(initialSettings.voices.preferOffline);
   registerAudioProtocol(audioService);
+
+  const catalogService = new CatalogService(wordbooks, { cacheDir: userDataDir });
 
   let coordinator: PlaybackCoordinator | null = null;
 
@@ -268,6 +271,17 @@ async function bootstrap(): Promise<void> {
     return next;
   });
   ipcMain.handle(IPC_CHANNELS.STATS_GET_DAILY, () => wordbooks.getDailyStats());
+
+  // --- Online Wordbook Hub IPC ---
+  ipcMain.handle(IPC_CHANNELS.CATALOG_FETCH, (_e, forceRefresh = false) =>
+    catalogService.fetchCatalog(forceRefresh),
+  );
+  ipcMain.handle(IPC_CHANNELS.CATALOG_INSTALL_PACK, (_e, packId: string) =>
+    catalogService.installPack(packId),
+  );
+  ipcMain.handle(IPC_CHANNELS.CATALOG_OPEN_REPO, async () => {
+    await shell.openExternal(DEFAULT_CONTRIBUTE_URL);
+  });
 
   // Show main studio window on launch
   windowManager.showMainWindow();

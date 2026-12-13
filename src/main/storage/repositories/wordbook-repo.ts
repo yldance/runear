@@ -7,6 +7,7 @@ import type {
   WordItemPayload,
 } from '@shared/models/study-item';
 import type { DailyStudyStats, SessionFilter } from '@shared/models/session';
+import type { CatalogPackMeta, InstallPackResult } from '@shared/models/catalog';
 import { parseWordsInput } from '@shared/engine/word-importer';
 import type { ImportWordsResult } from '@shared/ipc/channels';
 import type { LocalDatabase } from '../database';
@@ -59,6 +60,8 @@ export class WordbookRepository {
       name: string;
       description: string;
       kind: 'wordbook' | 'media_pack';
+      source_pack_id: string | null;
+      source_pack_version: string | null;
       created_at: number;
       updated_at: number;
       total_count: number;
@@ -67,7 +70,7 @@ export class WordbookRepository {
       starred_count: number;
     }>(`
       SELECT
-        c.id, c.name, c.description, c.kind, c.created_at, c.updated_at,
+        c.id, c.name, c.description, c.kind, c.source_pack_id, c.source_pack_version, c.created_at, c.updated_at,
         COUNT(i.id) AS total_count,
         SUM(CASE WHEN i.mastery_status = 'known' THEN 1 ELSE 0 END) AS known_count,
         SUM(CASE WHEN i.mastery_status = 'hard' THEN 1 ELSE 0 END) AS hard_count,
@@ -83,6 +86,8 @@ export class WordbookRepository {
       name: r.name,
       description: r.description,
       kind: r.kind,
+      sourcePackId: r.source_pack_id || undefined,
+      sourcePackVersion: r.source_pack_version || undefined,
       createdAt: r.created_at,
       updatedAt: r.updated_at,
       totalCount: Number(r.total_count ?? 0),
@@ -98,6 +103,8 @@ export class WordbookRepository {
       name: string;
       description: string;
       kind: 'wordbook' | 'media_pack';
+      source_pack_id: string | null;
+      source_pack_version: string | null;
       created_at: number;
       updated_at: number;
     }>('SELECT * FROM collections WHERE id = ?', [id]);
@@ -107,8 +114,147 @@ export class WordbookRepository {
       name: row.name,
       description: row.description,
       kind: row.kind,
+      sourcePackId: row.source_pack_id || undefined,
+      sourcePackVersion: row.source_pack_version || undefined,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
+    };
+  }
+
+  getCollectionByPackId(packId: string): StudyCollection | null {
+    const row = this.db.get<{ id: string }>('SELECT id FROM collections WHERE source_pack_id = ?', [
+      packId,
+    ]);
+    return row ? this.getCollection(row.id) : null;
+  }
+
+  installOrUpdateCatalogPack(pack: CatalogPackMeta, words: WordItemPayload[]): InstallPackResult {
+    const now = Date.now();
+    const existingCol = this.getCollectionByPackId(pack.id);
+
+    if (!existingCol) {
+      const collectionId = `pack-${pack.id}-${crypto.randomUUID().slice(0, 6)}`;
+      let addedCount = 0;
+      const seen = new Set<string>();
+
+      this.db.transaction(() => {
+        this.db.run(
+          `INSERT INTO collections (id, name, description, kind, source_pack_id, source_pack_version, created_at, updated_at)
+           VALUES (?, ?, ?, 'wordbook', ?, ?, ?, ?)`,
+          [collectionId, pack.name, pack.description, pack.id, pack.version, now, now],
+        );
+
+        words.forEach((raw, idx) => {
+          const term = String(raw.term ?? '').trim();
+          if (!term) return;
+          const key = term.toLowerCase();
+          if (seen.has(key)) return;
+          seen.add(key);
+
+          const payload: WordItemPayload = {
+            term,
+            phoneticUs: raw.phoneticUs || undefined,
+            phoneticUk: raw.phoneticUk || undefined,
+            partOfSpeech: raw.partOfSpeech || undefined,
+            meaningZh: String(raw.meaningZh ?? '').trim() || '待补充释义',
+            meaningEn: raw.meaningEn || undefined,
+            exampleEn: raw.exampleEn || undefined,
+            exampleZh: raw.exampleZh || undefined,
+            pronunciationTip: raw.pronunciationTip || undefined,
+            tags: Array.isArray(raw.tags) ? raw.tags : [],
+          };
+
+          this.db.run(
+            `INSERT INTO study_items
+              (id, collection_id, item_type, payload_json, mastery_status, is_starred, listen_count, hard_count, last_listened_at, sort_order, created_at, updated_at)
+             VALUES (?, ?, 'word', ?, 'new', 0, 0, 0, NULL, ?, ?, ?)`,
+            [`${collectionId}-w-${idx}`, collectionId, JSON.stringify(payload), idx, now, now],
+          );
+          addedCount++;
+        });
+      });
+
+      return {
+        collectionId,
+        packId: pack.id,
+        version: pack.version,
+        addedCount,
+        updatedCount: 0,
+        totalCount: addedCount,
+        mode: 'installed',
+      };
+    }
+
+    // Non-destructive update: preserves user's masteryStatus, isStarred, listenCount, hardCount
+    const existingItems = this.listItems(existingCol.id, 'all');
+    const byTerm = new Map<string, StudyItem>();
+    let maxOrder = -1;
+    for (const item of existingItems) {
+      maxOrder = Math.max(maxOrder, item.sortOrder);
+      if (item.itemType === 'word') {
+        byTerm.set((item.payload as WordItemPayload).term.trim().toLowerCase(), item);
+      }
+    }
+
+    let addedCount = 0;
+    let updatedCount = 0;
+
+    this.db.transaction(() => {
+      this.db.run(
+        `UPDATE collections
+         SET name = ?, description = ?, source_pack_version = ?, updated_at = ?
+         WHERE id = ?`,
+        [pack.name, pack.description, pack.version, now, existingCol.id],
+      );
+
+      for (const raw of words) {
+        const term = String(raw.term ?? '').trim();
+        if (!term) continue;
+        const key = term.toLowerCase();
+        const payload: WordItemPayload = {
+          term,
+          phoneticUs: raw.phoneticUs || undefined,
+          phoneticUk: raw.phoneticUk || undefined,
+          partOfSpeech: raw.partOfSpeech || undefined,
+          meaningZh: String(raw.meaningZh ?? '').trim() || '待补充释义',
+          meaningEn: raw.meaningEn || undefined,
+          exampleEn: raw.exampleEn || undefined,
+          exampleZh: raw.exampleZh || undefined,
+          pronunciationTip: raw.pronunciationTip || undefined,
+          tags: Array.isArray(raw.tags) ? raw.tags : [],
+        };
+
+        const existingItem = byTerm.get(key);
+        if (existingItem) {
+          this.db.run('UPDATE study_items SET payload_json = ?, updated_at = ? WHERE id = ?', [
+            JSON.stringify(payload),
+            now,
+            existingItem.id,
+          ]);
+          updatedCount++;
+        } else {
+          maxOrder += 1;
+          const id = `item-${crypto.randomUUID().slice(0, 10)}`;
+          this.db.run(
+            `INSERT INTO study_items
+              (id, collection_id, item_type, payload_json, mastery_status, is_starred, listen_count, hard_count, last_listened_at, sort_order, created_at, updated_at)
+             VALUES (?, ?, 'word', ?, 'new', 0, 0, 0, NULL, ?, ?, ?)`,
+            [id, existingCol.id, JSON.stringify(payload), maxOrder, now, now],
+          );
+          addedCount++;
+        }
+      }
+    });
+
+    const totalCount = this.listItems(existingCol.id, 'all').length;
+    return {
+      collectionId: existingCol.id,
+      packId: pack.id,
+      version: pack.version,
+      addedCount,
+      updatedCount,
+      totalCount,
+      mode: 'updated',
     };
   }
 

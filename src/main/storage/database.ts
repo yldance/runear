@@ -121,6 +121,16 @@ export class LocalDatabase {
         updated_at INTEGER NOT NULL
       );
     `);
+
+    // Incremental safe column migrations for existing local SQLite databases
+    const colInfo = this.all<{ name: string }>('PRAGMA table_info(collections)');
+    const colNames = new Set(colInfo.map((c) => c.name));
+    if (!colNames.has('source_pack_id')) {
+      this.db.run('ALTER TABLE collections ADD COLUMN source_pack_id TEXT');
+    }
+    if (!colNames.has('source_pack_version')) {
+      this.db.run('ALTER TABLE collections ADD COLUMN source_pack_version TEXT');
+    }
   }
 
   run(sql: string, params: unknown[] = []): void {

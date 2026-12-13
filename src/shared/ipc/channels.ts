@@ -15,6 +15,7 @@ import type {
   SessionFilter,
 } from '../models/session';
 import type { AppSettings, FloatingMode } from '../models/settings';
+import type { CatalogFetchResult, InstallPackResult } from '../models/catalog';
 
 export const IPC_CHANNELS = {
   // Playback
@@ -78,6 +79,11 @@ export const IPC_CHANNELS = {
   SETTINGS_GET: 'settings:get',
   SETTINGS_UPDATE: 'settings:update',
   STATS_GET_DAILY: 'stats:get-daily',
+
+  // Online Wordbook Hub (Catalog)
+  CATALOG_FETCH: 'catalog:fetch',
+  CATALOG_INSTALL_PACK: 'catalog:install-pack',
+  CATALOG_OPEN_REPO: 'catalog:open-repo',
 } as const;
 
 export interface ImportWordsResult {
@@ -156,5 +162,10 @@ export interface ElsApi {
   };
   stats: {
     getDaily: () => Promise<DailyStudyStats>;
+  };
+  catalog: {
+    fetch: (forceRefresh?: boolean) => Promise<CatalogFetchResult>;
+    installPack: (packId: string) => Promise<InstallPackResult>;
+    openContributeRepo: () => Promise<void>;
   };
 }

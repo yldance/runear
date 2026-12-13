@@ -27,8 +27,11 @@ import type {
 
 interface PracticeLauncherPageProps {
   snapshot: PlaybackSnapshot | null;
+  preferredCollectionId?: string | null;
+  onPreferredCollectionConsumed?: () => void;
   onGoToScriptBuilder: () => void;
   onGoToWordbooks: () => void;
+  onGoToHub?: () => void;
 }
 
 const FILTER_OPTIONS: Array<{ value: SessionFilter; label: string }> = [
@@ -48,8 +51,11 @@ const LOOP_OPTIONS: Array<{ value: LoopMode; label: string; desc: string }> = [
 
 export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
   snapshot,
+  preferredCollectionId,
+  onPreferredCollectionConsumed,
   onGoToScriptBuilder,
   onGoToWordbooks,
+  onGoToHub,
 }) => {
   const [collections, setCollections] = useState<CollectionWithStats[]>([]);
   const [scripts, setScripts] = useState<PlaybackScript[]>([]);
@@ -87,8 +93,13 @@ export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
       const last = settings.lastSessionConfig;
       if (cols.length > 0) {
         const preferredCol =
-          (last && cols.find((c) => c.id === last.collectionId)?.id) ?? cols[0].id;
+          (preferredCollectionId && cols.find((c) => c.id === preferredCollectionId)?.id) ??
+          (last && cols.find((c) => c.id === last.collectionId)?.id) ??
+          cols[0].id;
         setCollectionId(preferredCol);
+        if (preferredCollectionId && onPreferredCollectionConsumed) {
+          onPreferredCollectionConsumed();
+        }
       }
       if (scs.length > 0) {
         const preferredScript =
@@ -287,12 +298,22 @@ export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
           <section className="rounded-2xl bg-[#141822] border border-white/8 p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold text-white">1. 选择词库与范围</h3>
-              <button
-                onClick={onGoToWordbooks}
-                className="text-xs text-indigo-300 hover:text-indigo-200 flex items-center gap-1"
-              >
-                管理 / 导入词库 <ArrowRight className="w-3 h-3" />
-              </button>
+              <div className="flex items-center gap-3">
+                {onGoToHub && (
+                  <button
+                    onClick={onGoToHub}
+                    className="text-xs text-sky-300 hover:text-sky-200 flex items-center gap-1"
+                  >
+                    词库广场下载 <ArrowRight className="w-3 h-3" />
+                  </button>
+                )}
+                <button
+                  onClick={onGoToWordbooks}
+                  className="text-xs text-indigo-300 hover:text-indigo-200 flex items-center gap-1"
+                >
+                  管理 / 导入 <ArrowRight className="w-3 h-3" />
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">

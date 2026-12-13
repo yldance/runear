@@ -98,6 +98,11 @@ const api: ElsApi = {
   stats: {
     getDaily: () => ipcRenderer.invoke(IPC_CHANNELS.STATS_GET_DAILY),
   },
+  catalog: {
+    fetch: (forceRefresh = false) => ipcRenderer.invoke(IPC_CHANNELS.CATALOG_FETCH, forceRefresh),
+    installPack: (packId) => ipcRenderer.invoke(IPC_CHANNELS.CATALOG_INSTALL_PACK, packId),
+    openContributeRepo: () => ipcRenderer.invoke(IPC_CHANNELS.CATALOG_OPEN_REPO),
+  },
 };
 
 contextBridge.exposeInMainWorld('elsApi', api);

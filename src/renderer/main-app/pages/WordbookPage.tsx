@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  CloudDownload,
   Download,
   Edit3,
   FileUp,
@@ -42,7 +43,11 @@ const MASTERY_BADGE: Record<MasteryStatus, { label: string; cls: string }> = {
   known: { label: '熟词', cls: 'bg-emerald-500/20 text-emerald-300 border-emerald-400/30' },
 };
 
-export const WordbookPage: React.FC = () => {
+interface WordbookPageProps {
+  onGoToHub?: () => void;
+}
+
+export const WordbookPage: React.FC<WordbookPageProps> = ({ onGoToHub }) => {
   const [collections, setCollections] = useState<CollectionWithStats[]>([]);
   const [selectedColId, setSelectedColId] = useState<string>('');
   const [items, setItems] = useState<StudyItem[]>([]);
@@ -252,6 +257,15 @@ export const WordbookPage: React.FC = () => {
             <FolderPlus className="w-3.5 h-3.5" /> 新建
           </button>
         </div>
+
+        {onGoToHub && (
+          <button
+            onClick={onGoToHub}
+            className="w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-sky-500/12 hover:bg-sky-500/20 border border-sky-400/25 text-xs font-medium text-sky-200 transition"
+          >
+            <CloudDownload className="w-3.5 h-3.5" /> 去词库广场下载更多词书
+          </button>
+        )}
 
         <div className="space-y-2">
           {collections.map((col) => {

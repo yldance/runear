@@ -61,6 +61,8 @@ export interface StudyCollection {
   name: string;
   description: string;
   kind: CollectionKind;
+  sourcePackId?: string;
+  sourcePackVersion?: string;
   createdAt: number;
   updatedAt: number;
 }

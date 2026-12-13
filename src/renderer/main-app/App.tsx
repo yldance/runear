@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   BookOpen,
+  CloudDownload,
   Film,
   Headphones,
   Layers,
@@ -16,15 +17,17 @@ import { isWordStudyItem } from '@shared/models/study-item';
 import { PracticeLauncherPage } from './pages/PracticeLauncherPage';
 import { ScriptBuilderPage } from './pages/ScriptBuilderPage';
 import { WordbookPage } from './pages/WordbookPage';
+import { WordbookHubPage } from './pages/WordbookHubPage';
 import { VideoWorkbenchPlaceholder } from './pages/VideoWorkbenchPlaceholder';
 import { SettingsPage } from './pages/SettingsPage';
 
-type TabKey = 'practice' | 'scripts' | 'wordbooks' | 'video' | 'settings';
+type TabKey = 'practice' | 'scripts' | 'wordbooks' | 'hub' | 'video' | 'settings';
 
 const NAV_ITEMS: Array<{ key: TabKey; label: string; badge?: string; icon: React.FC<{ className?: string }> }> = [
   { key: 'practice', label: '听力训练', icon: Headphones },
   { key: 'scripts', label: '播报编排', icon: Sliders },
-  { key: 'wordbooks', label: '词库管理', icon: BookOpen },
+  { key: 'wordbooks', label: '本地词库', icon: BookOpen },
+  { key: 'hub', label: '词库广场', badge: '在线', icon: CloudDownload },
   { key: 'video', label: '视频精听', badge: 'P1', icon: Film },
   { key: 'settings', label: '偏好设置', icon: Settings },
 ];
@@ -32,6 +35,7 @@ const NAV_ITEMS: Array<{ key: TabKey; label: string; badge?: string; icon: React
 export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<TabKey>('practice');
   const [snapshot, setSnapshot] = useState<PlaybackSnapshot | null>(null);
+  const [preferredCollectionId, setPreferredCollectionId] = useState<string | null>(null);
 
   useEffect(() => {
     void window.elsApi.playback.getSnapshot().then(setSnapshot);
@@ -145,12 +149,23 @@ export const App: React.FC = () => {
           {activeTab === 'practice' && (
             <PracticeLauncherPage
               snapshot={snapshot}
+              preferredCollectionId={preferredCollectionId}
+              onPreferredCollectionConsumed={() => setPreferredCollectionId(null)}
               onGoToScriptBuilder={() => setActiveTab('scripts')}
               onGoToWordbooks={() => setActiveTab('wordbooks')}
+              onGoToHub={() => setActiveTab('hub')}
             />
           )}
           {activeTab === 'scripts' && <ScriptBuilderPage snapshot={snapshot} />}
-          {activeTab === 'wordbooks' && <WordbookPage />}
+          {activeTab === 'wordbooks' && <WordbookPage onGoToHub={() => setActiveTab('hub')} />}
+          {activeTab === 'hub' && (
+            <WordbookHubPage
+              onPracticeCollection={(collectionId) => {
+                setPreferredCollectionId(collectionId);
+                setActiveTab('practice');
+              }}
+            />
+          )}
           {activeTab === 'video' && <VideoWorkbenchPlaceholder />}
           {activeTab === 'settings' && <SettingsPage />}
         </main>
