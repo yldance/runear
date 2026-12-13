@@ -130,7 +130,7 @@ function createDmg() {
     stagingDir,
     '-ov',
     '-format',
-    'UDZO',
+    'ULMO',
     dmgPath,
   ]);
   fs.rmSync(stagingDir, { recursive: true, force: true });
