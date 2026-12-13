@@ -176,8 +176,14 @@ fs.writeFileSync(
   ),
 );
 
-const runtimeDeps = collectRuntimeDeps(['sql.js', 'msedge-tts', 'https-proxy-agent']);
-console.log(`    Bundling ${runtimeDeps.length} runtime dependencies...`);
+const runtimeDeps = collectRuntimeDeps([
+  'sql.js',
+  'msedge-tts',
+  'https-proxy-agent',
+  'onnxruntime-web',
+  'phonemizer',
+]);
+console.log(`    Bundling ${runtimeDeps.length} runtime dependencies + Kokoro voice embeddings...`);
 const targetNodeModules = path.join(appDir, 'node_modules');
 fs.mkdirSync(targetNodeModules, { recursive: true });
 
@@ -185,8 +191,15 @@ for (const dep of runtimeDeps) {
   const src = path.join(rootDir, 'node_modules', dep);
   const dest = path.join(targetNodeModules, dep);
   fs.mkdirSync(path.dirname(dest), { recursive: true });
-  run('/bin/cp', ['-R', src, dest]);
+  run('/bin/cp', ['-RL', src, dest]);
 }
+
+// Copy Kokoro voice embeddings + package.json (without dragging unused transformers/node binaries)
+const kokoroSrcDir = path.join(rootDir, 'node_modules', 'kokoro-js');
+const kokoroDestDir = path.join(targetNodeModules, 'kokoro-js');
+fs.mkdirSync(kokoroDestDir, { recursive: true });
+fs.copyFileSync(path.join(kokoroSrcDir, 'package.json'), path.join(kokoroDestDir, 'package.json'));
+run('/bin/cp', ['-R', path.join(kokoroSrcDir, 'voices'), path.join(kokoroDestDir, 'voices')]);
 
 fs.copyFileSync(icnsPath, path.join(resourcesDir, 'AppIcon.icns'));
 

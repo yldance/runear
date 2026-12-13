@@ -143,6 +143,28 @@ export class LocalDatabase {
     if (!itemNames.has('next_review_at')) {
       this.db.run('ALTER TABLE study_items ADD COLUMN next_review_at INTEGER');
     }
+
+    // Incremental safe migrations for media_sources (P1 Video/Audio Intensive Listening)
+    const mediaInfo = this.all<{ name: string }>('PRAGMA table_info(media_sources)');
+    const mediaNames = new Set(mediaInfo.map((c) => c.name));
+    if (!mediaNames.has('audio_path')) {
+      this.db.run('ALTER TABLE media_sources ADD COLUMN audio_path TEXT');
+    }
+    if (!mediaNames.has('media_type')) {
+      this.db.run("ALTER TABLE media_sources ADD COLUMN media_type TEXT NOT NULL DEFAULT 'video'");
+    }
+    if (!mediaNames.has('collection_id')) {
+      this.db.run('ALTER TABLE media_sources ADD COLUMN collection_id TEXT');
+    }
+    if (!mediaNames.has('transcript_status')) {
+      this.db.run("ALTER TABLE media_sources ADD COLUMN transcript_status TEXT NOT NULL DEFAULT 'none'");
+    }
+    if (!mediaNames.has('transcript_error')) {
+      this.db.run('ALTER TABLE media_sources ADD COLUMN transcript_error TEXT');
+    }
+    if (!mediaNames.has('transcript_engine')) {
+      this.db.run('ALTER TABLE media_sources ADD COLUMN transcript_engine TEXT');
+    }
   }
 
   run(sql: string, params: unknown[] = []): void {

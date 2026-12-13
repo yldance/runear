@@ -12,6 +12,14 @@ export default defineConfig({
         '@main': resolve('src/main'),
       },
     },
+    build: {
+      rollupOptions: {
+        input: {
+          index: resolve('src/main/index.ts'),
+          'kokoro-worker': resolve('src/main/audio/kokoro-worker.ts'),
+        },
+      },
+    },
   },
   preload: {
     plugins: [externalizeDepsPlugin()],

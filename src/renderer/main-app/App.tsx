@@ -13,12 +13,12 @@ import {
   Sliders,
 } from 'lucide-react';
 import type { PlaybackSnapshot } from '@shared/models/session';
-import { isWordStudyItem } from '@shared/models/study-item';
+import { isChunkStudyItem, isWordStudyItem } from '@shared/models/study-item';
 import { PracticeLauncherPage } from './pages/PracticeLauncherPage';
 import { ScriptBuilderPage } from './pages/ScriptBuilderPage';
 import { WordbookPage } from './pages/WordbookPage';
 import { WordbookHubPage } from './pages/WordbookHubPage';
-import { VideoWorkbenchPlaceholder } from './pages/VideoWorkbenchPlaceholder';
+import { VideoWorkbenchPage } from './pages/VideoWorkbenchPage';
 import { SettingsPage } from './pages/SettingsPage';
 
 type TabKey = 'practice' | 'scripts' | 'wordbooks' | 'hub' | 'video' | 'settings';
@@ -28,7 +28,7 @@ const NAV_ITEMS: Array<{ key: TabKey; label: string; badge?: string; icon: React
   { key: 'scripts', label: '播报编排', icon: Sliders },
   { key: 'wordbooks', label: '本地词库', icon: BookOpen },
   { key: 'hub', label: '词库广场', badge: '在线', icon: CloudDownload },
-  { key: 'video', label: '视频精听', badge: 'P1', icon: Film },
+  { key: 'video', label: '视频精听', badge: '新', icon: Film },
   { key: 'settings', label: '偏好设置', icon: Settings },
 ];
 
@@ -43,10 +43,12 @@ export const App: React.FC = () => {
     return unsub;
   }, []);
 
-  const currentWord =
+  const currentLabel =
     snapshot?.currentItem && isWordStudyItem(snapshot.currentItem)
-      ? snapshot.currentItem.payload
-      : null;
+      ? snapshot.currentItem.payload.term
+      : snapshot?.currentItem && isChunkStudyItem(snapshot.currentItem)
+        ? snapshot.currentItem.payload.transcript
+        : null;
   const isPlaying = snapshot?.status === 'playing' || snapshot?.status === 'loading';
 
   return (
@@ -118,15 +120,15 @@ export const App: React.FC = () => {
           </h1>
 
           {/* Live status strip */}
-          {currentWord && snapshot && snapshot.status !== 'idle' && (
+          {currentLabel && snapshot && snapshot.status !== 'idle' && (
             <div className="flex items-center gap-2.5 app-no-drag bg-white/5 border border-white/10 rounded-full px-3 py-1">
               <span
                 className={`w-1.5 h-1.5 rounded-full ${
                   isPlaying ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'
                 }`}
               />
-              <span className="text-xs font-medium text-slate-100 max-w-[140px] truncate">
-                {currentWord.term}
+              <span className="text-xs font-medium text-slate-100 max-w-[180px] truncate">
+                {currentLabel}
               </span>
               <span className="text-[10px] text-indigo-300">{snapshot.activeStepLabel}</span>
               <button
@@ -148,7 +150,7 @@ export const App: React.FC = () => {
         </header>
 
         {/* Routed Page */}
-        <main className="flex-1 overflow-y-auto p-6">
+        <main className={`flex-1 min-h-0 p-6 ${activeTab === 'video' ? 'overflow-hidden' : 'overflow-y-auto'}`}>
           {activeTab === 'practice' && (
             <PracticeLauncherPage
               snapshot={snapshot}
@@ -169,7 +171,9 @@ export const App: React.FC = () => {
               }}
             />
           )}
-          {activeTab === 'video' && <VideoWorkbenchPlaceholder />}
+          {activeTab === 'video' && (
+            <VideoWorkbenchPage onGoToSettings={() => setActiveTab('settings')} />
+          )}
           {activeTab === 'settings' && <SettingsPage />}
         </main>
       </div>

@@ -21,8 +21,8 @@ export interface AudioResolveResult {
 }
 
 export interface TtsAudioProvider {
-  readonly id: 'edge-tts' | 'openai-tts' | 'macos-say';
-  readonly extension: '.mp3' | '.m4a';
+  readonly id: 'kokoro-local' | 'edge-tts' | 'openai-tts' | 'macos-say';
+  readonly extension: '.wav' | '.mp3' | '.m4a';
   readonly mimeType: string;
   synthesizeToFile(request: TtsSynthesisRequest, outputFilePath: string): Promise<void>;
 }

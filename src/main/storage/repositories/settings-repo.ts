@@ -1,4 +1,8 @@
-import { DEFAULT_APP_SETTINGS, type AppSettings } from '@shared/models/settings';
+import {
+  DEFAULT_APP_SETTINGS,
+  inferVoiceGender,
+  type AppSettings,
+} from '@shared/models/settings';
 import type { LocalDatabase } from '../database';
 
 const SETTINGS_KEY = 'app_settings';
@@ -26,12 +30,39 @@ export class SettingsRepository {
       if (mergedVoices.enUsVoice === 'en-US-AndrewNeural' && !saved.voices?.engine) {
         mergedVoices.enUsVoice = DEFAULT_APP_SETTINGS.voices.enUsVoice;
       }
+      // Seamless upgrade from v0.4.x Edge default to v0.5.0 local offline Kokoro-82M neural engine
+      // Preserves user's OpenAI config if they set an API key, and maps prior male/female host preference.
+      if (!saved.voices?.kokoroVoice) {
+        const hadOpenAiKey =
+          saved.voices?.engine === 'openai' && Boolean(saved.voices?.openai?.apiKey?.trim());
+        const prevGender = inferVoiceGender(
+          saved.lastSessionConfig?.usVoiceId || saved.voices?.enUsVoice || '',
+        );
+        mergedVoices.kokoroVoice = prevGender === 'male' ? 'am_michael' : 'af_heart';
+        if (!hadOpenAiKey) {
+          mergedVoices.engine = 'kokoro';
+          mergedVoices.preferHumanWordAudio = false;
+        }
+      }
+      const mergedMedia = {
+        ...DEFAULT_APP_SETTINGS.media,
+        ...(saved.media ?? {}),
+        whisper: {
+          ...DEFAULT_APP_SETTINGS.media.whisper,
+          ...(saved.media?.whisper ?? {}),
+        },
+        gemini: {
+          ...DEFAULT_APP_SETTINGS.media.gemini,
+          ...(saved.media?.gemini ?? {}),
+        },
+      };
       return {
         ...DEFAULT_APP_SETTINGS,
         ...saved,
         voices: mergedVoices,
         floating: { ...DEFAULT_APP_SETTINGS.floating, ...(saved.floating ?? {}) },
         shortcuts: { ...DEFAULT_APP_SETTINGS.shortcuts, ...(saved.shortcuts ?? {}) },
+        media: mergedMedia,
       };
     } catch {
       return structuredClone(DEFAULT_APP_SETTINGS);
@@ -53,6 +84,18 @@ export class SettingsRepository {
       },
       floating: { ...current.floating, ...(patch.floating ?? {}) },
       shortcuts: { ...current.shortcuts, ...(patch.shortcuts ?? {}) },
+      media: {
+        ...current.media,
+        ...(patch.media ?? {}),
+        whisper: {
+          ...current.media.whisper,
+          ...(patch.media?.whisper ?? {}),
+        },
+        gemini: {
+          ...current.media.gemini,
+          ...(patch.media?.gemini ?? {}),
+        },
+      },
     };
 
     const now = Date.now();

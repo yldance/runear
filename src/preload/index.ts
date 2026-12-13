@@ -1,6 +1,12 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import { IPC_CHANNELS, type ElsApi, type WarmupProgress } from '@shared/ipc/channels';
+import {
+  IPC_CHANNELS,
+  type ElsApi,
+  type KokoroModelStatus,
+  type WarmupProgress,
+} from '@shared/ipc/channels';
 import type { PlayAudioCommand, PlaybackSnapshot } from '@shared/models/session';
+import type { MediaTaskProgress } from '@shared/models/media';
 
 function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
   const listener = (_event: Electron.IpcRendererEvent, payload: T): void => cb(payload);
@@ -62,9 +68,13 @@ const api: ElsApi = {
     cancelWarmup: () => ipcRenderer.invoke(IPC_CHANNELS.AUDIO_CANCEL_WARMUP),
     onWarmupProgress: (cb: (progress: WarmupProgress) => void) =>
       subscribe(IPC_CHANNELS.AUDIO_WARMUP_PROGRESS, cb),
+    getKokoroStatus: () => ipcRenderer.invoke(IPC_CHANNELS.AUDIO_KOKORO_GET_STATUS),
+    prepareKokoro: () => ipcRenderer.invoke(IPC_CHANNELS.AUDIO_KOKORO_PREPARE),
+    onKokoroStatus: (cb: (status: KokoroModelStatus) => void) =>
+      subscribe(IPC_CHANNELS.AUDIO_KOKORO_STATUS, cb),
   },
   wordbooks: {
-    list: () => ipcRenderer.invoke(IPC_CHANNELS.WORDBOOK_LIST),
+    list: (kind) => ipcRenderer.invoke(IPC_CHANNELS.WORDBOOK_LIST, kind),
     create: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORDBOOK_CREATE, input),
     update: (id, patch) => ipcRenderer.invoke(IPC_CHANNELS.WORDBOOK_UPDATE, id, patch),
     delete: (id) => ipcRenderer.invoke(IPC_CHANNELS.WORDBOOK_DELETE, id),
@@ -111,6 +121,38 @@ const api: ElsApi = {
     fetch: (forceRefresh = false) => ipcRenderer.invoke(IPC_CHANNELS.CATALOG_FETCH, forceRefresh),
     installPack: (packId) => ipcRenderer.invoke(IPC_CHANNELS.CATALOG_INSTALL_PACK, packId),
     openContributeRepo: () => ipcRenderer.invoke(IPC_CHANNELS.CATALOG_OPEN_REPO),
+  },
+  media: {
+    pickMediaFile: () => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_PICK_FILE),
+    pickSubtitleFile: () => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_PICK_SUBTITLE),
+    listSources: () => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_LIST_SOURCES),
+    getSource: (id) => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_GET_SOURCE, id),
+    importMedia: (req) => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_IMPORT, req),
+    deleteMedia: (id) => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_DELETE, id),
+    updateTitle: (id, title) => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_UPDATE_TITLE, id, title),
+    importSubtitle: (req) => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_IMPORT_SUBTITLE, req),
+    exportSrt: (mediaSourceId) => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_EXPORT_SRT, mediaSourceId),
+    listSentences: (mediaSourceId, filter) =>
+      ipcRenderer.invoke(IPC_CHANNELS.MEDIA_LIST_SENTENCES, mediaSourceId, filter),
+    createSentence: (mediaSourceId, payload) =>
+      ipcRenderer.invoke(IPC_CHANNELS.MEDIA_CREATE_SENTENCE, mediaSourceId, payload),
+    updateSentence: (itemId, patch) =>
+      ipcRenderer.invoke(IPC_CHANNELS.MEDIA_UPDATE_SENTENCE, itemId, patch),
+    deleteSentence: (itemId) => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_DELETE_SENTENCE, itemId),
+    mergeSentences: (firstItemId, secondItemId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.MEDIA_MERGE_SENTENCES, firstItemId, secondItemId),
+    transcribe: (req) => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_TRANSCRIBE, req),
+    enhanceWithGemini: (mediaSourceId, onlyMissing = false) =>
+      ipcRenderer.invoke(IPC_CHANNELS.MEDIA_ENHANCE_GEMINI, mediaSourceId, onlyMissing),
+    testGeminiConnection: () => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_TEST_GEMINI),
+    lookupWordInContext: (word, sentence) =>
+      ipcRenderer.invoke(IPC_CHANNELS.MEDIA_LOOKUP_WORD, word, sentence),
+    getWhisperStatus: () => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_GET_WHISPER_STATUS),
+    downloadWhisperModel: (modelId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.MEDIA_DOWNLOAD_WHISPER_MODEL, modelId),
+    installWhisperViaBrew: () => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_INSTALL_WHISPER_BREW),
+    onTaskProgress: (cb: (progress: MediaTaskProgress) => void) =>
+      subscribe(IPC_CHANNELS.MEDIA_TASK_PROGRESS, cb),
   },
 };
 

@@ -8,7 +8,7 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react';
-import { isWordStudyItem } from '@shared/models/study-item';
+import { isChunkStudyItem, isWordStudyItem } from '@shared/models/study-item';
 import type { PlaybackSnapshot } from '@shared/models/session';
 
 interface PillBarProps {
@@ -31,6 +31,11 @@ export const PillBar: React.FC<PillBarProps> = ({
     snapshot?.currentItem && isWordStudyItem(snapshot.currentItem)
       ? snapshot.currentItem.payload
       : null;
+  const chunk =
+    snapshot?.currentItem && isChunkStudyItem(snapshot.currentItem)
+      ? snapshot.currentItem.payload
+      : null;
+  const primaryLabel = word?.term ?? chunk?.transcript ?? null;
 
   const progressPct =
     snapshot && snapshot.queueLength > 0
@@ -62,16 +67,16 @@ export const PillBar: React.FC<PillBarProps> = ({
         />
       )}
 
-      {/* Word & active step */}
+      {/* Word / Chunk & active step */}
       <div className="flex-1 min-w-0 flex items-center gap-2 overflow-hidden">
-        {word ? (
+        {primaryLabel ? (
           <>
             <span
-              className={`text-sm font-semibold text-slate-100 truncate transition-all duration-150 ${
+              className={`${chunk ? 'text-xs' : 'text-sm'} font-semibold text-slate-100 truncate transition-all duration-150 ${
                 isBlurred ? 'blur-[6px] select-none opacity-65' : ''
               }`}
             >
-              {word.term}
+              {primaryLabel}
             </span>
             {snapshot?.activeStepLabel && (
               <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded-md bg-indigo-500/20 text-indigo-300 border border-indigo-400/20">

@@ -1,5 +1,5 @@
 import type { MasteryStatus, StudyItem } from './study-item';
-import type { EnglishAccent, WordStepKind } from './playback-script';
+import type { EnglishAccent, PlaybackStepKind } from './playback-script';
 
 export type SessionFilter = 'all' | 'unmastered' | 'hard' | 'starred' | 'due';
 
@@ -27,6 +27,7 @@ export interface ListeningSessionConfig {
 
 export type AudioSourceKind =
   | 'cache'
+  | 'kokoro-local'
   | 'human-dict'
   | 'openai-tts'
   | 'edge-tts'
@@ -38,13 +39,16 @@ export interface AudioSegment {
   id: string;
   kind: 'tts' | 'silence' | 'media_slice';
   stepId: string;
-  stepKind: WordStepKind;
+  stepKind: PlaybackStepKind;
   stepLabel: string;
   displayText: string;
   text?: string;
   language?: 'en-US' | 'en-GB' | 'zh-CN';
   accent?: EnglishAccent;
   voice?: string;
+  mediaSourceId?: string;
+  startMs?: number;
+  endMs?: number;
   rate: number;
   durationMs?: number;
   repeatIndex: number;
@@ -55,7 +59,7 @@ export type PlaybackStatus = 'idle' | 'loading' | 'playing' | 'paused' | 'finish
 
 export interface ActiveStepSummary {
   stepId: string;
-  kind: WordStepKind;
+  kind: PlaybackStepKind;
   shortLabel: string;
   active: boolean;
   completed: boolean;
@@ -77,7 +81,7 @@ export interface PlaybackSnapshot {
   currentItemRepeat: number; // 1-based
   totalItemRepeats: number;
   activeStepId: string | null;
-  activeStepKind: WordStepKind | null;
+  activeStepKind: PlaybackStepKind | null;
   activeStepLabel: string;
   activeDisplayText: string;
   activeSteps: ActiveStepSummary[];
@@ -108,6 +112,8 @@ export interface PlayAudioCommand {
   segmentId: string;
   audioUrl: string;
   playbackRate: number;
+  startMs?: number;
+  endMs?: number;
 }
 
 export interface MarkItemRequest {

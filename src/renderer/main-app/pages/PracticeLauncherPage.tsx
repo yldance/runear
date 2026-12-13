@@ -22,14 +22,15 @@ import {
 } from 'lucide-react';
 import type { CollectionWithStats, StudyItem, WordItemPayload } from '@shared/models/study-item';
 import { isWordStudyItem } from '@shared/models/study-item';
-import { WORD_STEP_META, type PlaybackScript } from '@shared/models/playback-script';
+import { ALL_STEP_META, type PlaybackScript } from '@shared/models/playback-script';
 import { formatReviewHint } from '@shared/engine/srs-scheduler';
 import {
+  KOKORO_PODCAST_VOICES,
   OPENAI_PODCAST_VOICES,
   US_PODCAST_VOICES,
   type TtsEngineKind,
 } from '@shared/models/settings';
-import type { WarmupProgress } from '@shared/ipc/channels';
+import type { KokoroModelStatus, WarmupProgress } from '@shared/ipc/channels';
 import {
   ALL_DUE_COLLECTION_ID,
   type DailyStudyStats,
@@ -88,8 +89,10 @@ export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
   const [loopMode, setLoopMode] = useState<LoopMode>('loop_list');
   const [repeatPerItem, setRepeatPerItem] = useState(2);
   const [scriptId, setScriptId] = useState('builtin-classic');
-  const [ttsEngine, setTtsEngine] = useState<TtsEngineKind>('edge');
-  const [selectedUsVoiceId, setSelectedUsVoiceId] = useState('en-US-AvaMultilingualNeural');
+  const [ttsEngine, setTtsEngine] = useState<TtsEngineKind>('kokoro');
+  const [selectedUsVoiceId, setSelectedUsVoiceId] = useState('af_heart');
+  const [previewingHostId, setPreviewingHostId] = useState<string | null>(null);
+  const [kokoroStatus, setKokoroStatus] = useState<KokoroModelStatus | null>(null);
   const [globalRate, setGlobalRate] = useState(1.0);
   const [blindMode, setBlindMode] = useState(true);
   const [hardWordBoost, setHardWordBoost] = useState(true);
@@ -101,12 +104,13 @@ export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
 
   useEffect(() => {
     const load = async (): Promise<void> => {
-      const [cols, scs, settings, dailyStats] = await Promise.all([
-        window.elsApi.wordbooks.list(),
+      const [cols, allScripts, settings, dailyStats] = await Promise.all([
+        window.elsApi.wordbooks.list('wordbook'),
         window.elsApi.scripts.list(),
         window.elsApi.settings.get(),
         window.elsApi.stats.getDaily(),
       ]);
+      const scs = allScripts.filter((s) => s.itemType === 'word');
       setCollections(cols);
       setScripts(scs);
       setStats(dailyStats);
@@ -136,15 +140,30 @@ export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
         setScriptId(preferredScript);
       }
 
-      const useOpenAi =
-        settings.voices.engine === 'openai' && Boolean(settings.voices.openai.apiKey.trim());
-      setTtsEngine(useOpenAi ? 'openai' : 'edge');
-      const hostPool = useOpenAi ? OPENAI_PODCAST_VOICES : US_PODCAST_VOICES;
-      const defaultVoice = useOpenAi ? settings.voices.openai.voice : settings.voices.enUsVoice;
+      const activeEngine: TtsEngineKind =
+        settings.voices.engine === 'openai' && Boolean(settings.voices.openai.apiKey.trim())
+          ? 'openai'
+          : settings.voices.engine === 'edge'
+            ? 'edge'
+            : 'kokoro';
+      setTtsEngine(activeEngine);
+      const hostPool =
+        activeEngine === 'kokoro'
+          ? KOKORO_PODCAST_VOICES
+          : activeEngine === 'openai'
+            ? OPENAI_PODCAST_VOICES
+            : US_PODCAST_VOICES;
+      const defaultVoice =
+        activeEngine === 'kokoro'
+          ? settings.voices.kokoroVoice || 'af_heart'
+          : activeEngine === 'openai'
+            ? settings.voices.openai.voice
+            : settings.voices.enUsVoice;
       const preferredVoice =
         (last?.usVoiceId && hostPool.some((v) => v.id === last.usVoiceId) ? last.usVoiceId : null) ??
         defaultVoice;
       setSelectedUsVoiceId(preferredVoice);
+      void window.elsApi.audioHost.getKokoroStatus().then(setKokoroStatus);
 
       if (last) {
         setFilter(last.filter);
@@ -175,13 +194,17 @@ export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
   }, [snapshot?.currentIndex, snapshot?.currentItem?.masteryStatus, snapshot?.currentItem?.listenCount]);
 
   useEffect(() => {
-    const unsub = window.elsApi.audioHost.onWarmupProgress((progress) => {
+    const unsubWarmup = window.elsApi.audioHost.onWarmupProgress((progress) => {
       setWarmupProgress(progress);
       if (progress.done) {
         setWarmingUp(false);
       }
     });
-    return unsub;
+    const unsubKokoro = window.elsApi.audioHost.onKokoroStatus(setKokoroStatus);
+    return () => {
+      unsubWarmup();
+      unsubKokoro();
+    };
   }, []);
 
   useEffect(() => {
@@ -239,7 +262,12 @@ export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
     }
   };
 
-  const hostOptions = ttsEngine === 'openai' ? OPENAI_PODCAST_VOICES : US_PODCAST_VOICES;
+  const hostOptions =
+    ttsEngine === 'kokoro'
+      ? KOKORO_PODCAST_VOICES
+      : ttsEngine === 'openai'
+        ? OPENAI_PODCAST_VOICES
+        : US_PODCAST_VOICES;
 
   const buildCurrentSessionConfig = (): ListeningSessionConfig | null => {
     if (!collectionId || !activeScript) return null;
@@ -443,6 +471,46 @@ export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Kokoro Local Model First-Time Download Banner */}
+      {ttsEngine === 'kokoro' && kokoroStatus && kokoroStatus.state !== 'ready' && (
+        <div className="rounded-xl border border-emerald-400/25 bg-emerald-500/10 px-4 py-3 space-y-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-emerald-100">
+              {kokoroStatus.state === 'downloading' || kokoroStatus.state === 'initializing' ? (
+                <Loader2 className="w-4 h-4 text-emerald-300 animate-spin shrink-0" />
+              ) : (
+                <DownloadCloud className="w-4 h-4 text-emerald-300 shrink-0" />
+              )}
+              <span>
+                {kokoroStatus.state === 'downloading'
+                  ? `正在下载本地 Kokoro-82M 神经语音模型（${kokoroStatus.mirrorName || '高速源'}）：${kokoroStatus.progressPct}%`
+                  : kokoroStatus.state === 'initializing'
+                    ? '模型下载完成，正在初始化本地推理引擎…'
+                    : kokoroStatus.state === 'error'
+                      ? `本地语音模型下载失败：${kokoroStatus.error}`
+                      : '首次使用本地离线美音需下载一次 ~88 MB 模型（约 20 秒），之后永久 0 网络延迟畅听'}
+              </span>
+            </div>
+            {(kokoroStatus.state === 'not_downloaded' || kokoroStatus.state === 'error') && (
+              <button
+                onClick={() => void window.elsApi.audioHost.prepareKokoro()}
+                className="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold transition"
+              >
+                立即下载（88 MB）
+              </button>
+            )}
+          </div>
+          {(kokoroStatus.state === 'downloading' || kokoroStatus.state === 'initializing') && (
+            <div className="h-1.5 w-full rounded-full bg-black/30 overflow-hidden">
+              <div
+                className="h-full bg-gradient-to-r from-emerald-400 to-sky-400 transition-all duration-200"
+                style={{ width: `${kokoroStatus.progressPct}%` }}
+              />
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Live Group Warmup Progress Banner */}
       {warmupProgress && (
@@ -832,12 +900,19 @@ export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
                 <Mic className="w-4 h-4 text-indigo-300" />
                 3. 本次播报美式主播
               </h3>
-              <span className="text-[11px] text-slate-400">单次练习固定同主播</span>
+              <span className="text-[11px] text-emerald-300/90">
+                {ttsEngine === 'kokoro'
+                  ? 'Kokoro 本地离线 · 同主播全程'
+                  : ttsEngine === 'openai'
+                    ? 'OpenAI 顶配 · 同主播全程'
+                    : 'Edge 云端 · 同主播全程'}
+              </span>
             </div>
 
             <div className="grid grid-cols-2 gap-2">
               {hostOptions.map((host) => {
                 const active = host.id === selectedUsVoiceId;
+                const isPreviewing = previewingHostId === host.id;
                 return (
                   <div
                     key={host.id}
@@ -866,17 +941,26 @@ export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
-                        void window.elsApi.audioHost.previewVoice({
-                          engine: ttsEngine,
-                          voice: host.id,
-                          language: 'en-US',
-                          text: host.sampleSentence,
-                        });
+                        setPreviewingHostId(host.id);
+                        void window.elsApi.audioHost
+                          .previewVoice({
+                            engine: ttsEngine,
+                            voice: host.id,
+                            language: 'en-US',
+                            text: host.sampleSentence,
+                          })
+                          .finally(() => {
+                            setPreviewingHostId((cur) => (cur === host.id ? null : cur));
+                          });
                       }}
                       title={`试听 ${host.name}`}
                       className="shrink-0 p-1.5 rounded-lg text-slate-400 hover:bg-indigo-500/25 hover:text-indigo-200 transition"
                     >
-                      <Volume2 className="w-3.5 h-3.5" />
+                      {isPreviewing ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-300" />
+                      ) : (
+                        <Volume2 className="w-3.5 h-3.5" />
+                      )}
                     </button>
                   </div>
                 );
@@ -922,7 +1006,7 @@ export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
                       {enabledSteps.map((step, idx) => (
                         <React.Fragment key={step.id}>
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-black/35 text-slate-300 border border-white/8">
-                            {WORD_STEP_META[step.kind].shortLabel}
+                            {ALL_STEP_META[step.kind]?.shortLabel ?? step.kind}
                             {step.kind === 'pause'
                               ? ` ${((step.durationMs ?? 1000) / 1000).toFixed(1)}s`
                               : step.repeat > 1

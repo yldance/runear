@@ -1,7 +1,7 @@
 {
   "name": "runear",
   "productName": "RunEar",
-  "version": "0.4.3",
+  "version": "0.5.0",
   "private": true,
   "description": "RunEar (润耳) — Listen quietly, run smoothly. Local-first macOS English listening app with Always-on-Top floating overlay & customizable word playback pipeline",
   "main": "./out/main/index.js",
@@ -16,12 +16,17 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "kokoro-js": "^1.2.1",
     "lucide-react": "^1.89.0",
     "msedge-tts": "^2.1.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "sql.js": "^1.17.0",
     "zustand": "^5.1.0"
+  },
+  "overrides": {
+    "onnxruntime-node": "file:./vendor/empty-pkg",
+    "sharp": "file:./vendor/empty-pkg"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",

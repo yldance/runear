@@ -71,7 +71,7 @@ export const WordbookPage: React.FC<WordbookPageProps> = ({ onGoToHub }) => {
   const [importSummary, setImportSummary] = useState<string | null>(null);
 
   const loadCollections = async (focusId?: string): Promise<void> => {
-    const list = await window.elsApi.wordbooks.list();
+    const list = await window.elsApi.wordbooks.list('wordbook');
     setCollections(list);
     const nextId = focusId || selectedColId || list[0]?.id || '';
     if (nextId && list.some((c) => c.id === nextId)) {

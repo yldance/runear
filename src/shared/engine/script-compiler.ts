@@ -1,5 +1,5 @@
-import { isWordStudyItem, type StudyItem } from '../models/study-item';
-import { WORD_STEP_META, type EnglishAccent, type PlaybackScript, type PlaybackStep } from '../models/playback-script';
+import { isChunkStudyItem, isWordStudyItem, type ChunkStudyItem, type StudyItem } from '../models/study-item';
+import { ALL_STEP_META, WORD_STEP_META, type EnglishAccent, type PlaybackScript, type PlaybackStep } from '../models/playback-script';
 import type { AudioSegment } from '../models/session';
 import type { VoiceSettings } from '../models/settings';
 
@@ -137,13 +137,145 @@ function resolveWordStepContent(
       };
     }
     case 'pause':
+    case 'chunk_audio':
+    case 'chunk_zh':
       return null;
   }
 }
 
+function compileChunkStudyItem(
+  item: ChunkStudyItem,
+  script: PlaybackScript,
+  globalRate: number,
+  voices: VoiceSettings,
+): AudioSegment[] {
+  const segments: AudioSegment[] = [];
+  let seq = 0;
+  const { payload } = item;
+
+  for (const step of script.steps) {
+    if (!step.enabled) continue;
+
+    if (step.kind === 'pause') {
+      const durationMs = clampDuration(step.durationMs, ALL_STEP_META.pause.defaultDurationMs ?? 1200);
+      if (durationMs > 0) {
+        segments.push({
+          id: `${item.id}:${step.id}:pause:${seq++}`,
+          kind: 'silence',
+          stepId: step.id,
+          stepKind: 'pause',
+          stepLabel: `跟读留白 ${(durationMs / 1000).toFixed(1)}s`,
+          displayText: '复述跟读 / 回忆句意...',
+          rate: 1.0,
+          durationMs,
+          repeatIndex: 1,
+          repeatTotal: 1,
+        });
+      }
+      continue;
+    }
+
+    const repeatTotal = clampRepeat(step.repeat);
+    const effectiveRate = clampRate(step.rate * globalRate);
+    const pauseAfterMs = clampDuration(step.pauseAfterMs, 0);
+
+    if (step.kind === 'chunk_audio') {
+      const baseLabel = step.rate < 0.9 ? `慢速原声 ${step.rate.toFixed(2).replace(/0$/, '')}x` : '视频原声';
+      for (let r = 1; r <= repeatTotal; r++) {
+        segments.push({
+          id: `${item.id}:${step.id}:r${r}:${seq++}`,
+          kind: 'media_slice',
+          stepId: step.id,
+          stepKind: 'chunk_audio',
+          stepLabel: repeatTotal > 1 ? `${baseLabel} ${r}/${repeatTotal}` : baseLabel,
+          displayText: payload.transcript,
+          mediaSourceId: payload.mediaSourceId,
+          startMs: payload.startMs,
+          endMs: payload.endMs,
+          rate: effectiveRate,
+          repeatIndex: r,
+          repeatTotal,
+        });
+
+        if (pauseAfterMs > 0) {
+          segments.push({
+            id: `${item.id}:${step.id}:gap${r}:${seq++}`,
+            kind: 'silence',
+            stepId: step.id,
+            stepKind: 'chunk_audio',
+            stepLabel: baseLabel,
+            displayText: payload.transcript,
+            rate: 1.0,
+            durationMs: pauseAfterMs,
+            repeatIndex: r,
+            repeatTotal,
+          });
+        }
+      }
+      continue;
+    }
+
+    if (step.kind === 'chunk_zh') {
+      const zh = payload.translationZh?.trim();
+      if (!zh) continue;
+      for (let r = 1; r <= repeatTotal; r++) {
+        segments.push({
+          id: `${item.id}:${step.id}:r${r}:${seq++}`,
+          kind: 'tts',
+          stepId: step.id,
+          stepKind: 'chunk_zh',
+          stepLabel: repeatTotal > 1 ? `中文翻译 ${r}/${repeatTotal}` : '中文翻译',
+          displayText: zh,
+          text: zh,
+          language: 'zh-CN',
+          voice: voices.zhCnVoice,
+          rate: effectiveRate,
+          repeatIndex: r,
+          repeatTotal,
+        });
+
+        if (pauseAfterMs > 0) {
+          segments.push({
+            id: `${item.id}:${step.id}:gap${r}:${seq++}`,
+            kind: 'silence',
+            stepId: step.id,
+            stepKind: 'chunk_zh',
+            stepLabel: '中文翻译',
+            displayText: zh,
+            rate: 1.0,
+            durationMs: pauseAfterMs,
+            repeatIndex: r,
+            repeatTotal,
+          });
+        }
+      }
+    }
+  }
+
+  // Fallback: always play the original media slice at least once so a chunk session never stalls
+  if (segments.length === 0) {
+    segments.push({
+      id: `${item.id}:fallback:0`,
+      kind: 'media_slice',
+      stepId: 'fallback',
+      stepKind: 'chunk_audio',
+      stepLabel: '视频原声',
+      displayText: payload.transcript,
+      mediaSourceId: payload.mediaSourceId,
+      startMs: payload.startMs,
+      endMs: payload.endMs,
+      rate: clampRate(globalRate),
+      repeatIndex: 1,
+      repeatTotal: 1,
+    });
+  }
+
+  return segments;
+}
+
 /**
  * Pure compiler converting a StudyItem + PlaybackScript into an ordered sequence
- * of executable AudioSegments (TTS utterances + explicit silence gaps).
+ * of executable AudioSegments (TTS utterances, media slices, and explicit silence gaps).
  */
 export function compileStudyItem(
   item: StudyItem,
@@ -152,11 +284,14 @@ export function compileStudyItem(
   voices: VoiceSettings,
   usVoiceOverride?: string,
 ): AudioSegment[] {
+  if (isChunkStudyItem(item)) {
+    return compileChunkStudyItem(item, script, globalRate, voices);
+  }
+
   const segments: AudioSegment[] = [];
   let seq = 0;
 
   if (!isWordStudyItem(item)) {
-    // Reserved for P1 ChunkItem compilation (media_slice segments)
     return segments;
   }
 

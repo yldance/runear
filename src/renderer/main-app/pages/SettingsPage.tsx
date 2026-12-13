@@ -1,6 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertCircle,
   Check,
+  CheckCircle2,
+  Cpu,
+  Download,
+  DownloadCloud,
+  Film,
   HardDrive,
   Keyboard,
   Loader2,
@@ -12,13 +18,22 @@ import {
 } from 'lucide-react';
 import {
   EDGE_VOICE_OPTIONS,
+  GEMINI_MODEL_OPTIONS,
+  KOKORO_PODCAST_VOICES,
   OPENAI_PODCAST_VOICES,
   US_PODCAST_VOICES,
   type AppSettings,
   type TtsEngineKind,
   type VoiceProfile,
 } from '@shared/models/settings';
-import type { AudioCacheStats } from '@shared/ipc/channels';
+import {
+  WHISPER_MODELS,
+  type MediaTaskProgress,
+  type WhisperModelId,
+  type WhisperRuntimeStatus,
+} from '@shared/models/media';
+import type { PlaybackScript } from '@shared/models/playback-script';
+import type { AudioCacheStats, KokoroModelStatus } from '@shared/ipc/channels';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -29,6 +44,12 @@ function formatBytes(bytes: number): string {
 export const SettingsPage: React.FC = () => {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [cacheStats, setCacheStats] = useState<AudioCacheStats | null>(null);
+  const [kokoroStatus, setKokoroStatus] = useState<KokoroModelStatus | null>(null);
+  const [whisperStatus, setWhisperStatus] = useState<WhisperRuntimeStatus | null>(null);
+  const [chunkScripts, setChunkScripts] = useState<PlaybackScript[]>([]);
+  const [mediaProgress, setMediaProgress] = useState<MediaTaskProgress | null>(null);
+  const [mediaBusy, setMediaBusy] = useState<string | null>(null);
+  const [geminiTestResult, setGeminiTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
   const [previewingVoiceId, setPreviewingVoiceId] = useState<string | null>(null);
   const [previewStatus, setPreviewStatus] = useState<{ kind: 'ok' | 'fallback' | 'error'; text: string } | null>(null);
@@ -36,7 +57,72 @@ export const SettingsPage: React.FC = () => {
   useEffect(() => {
     void window.elsApi.settings.get().then(setSettings);
     void window.elsApi.audioHost.getCacheStats().then(setCacheStats);
+    void window.elsApi.audioHost.getKokoroStatus().then(setKokoroStatus);
+    void window.elsApi.media.getWhisperStatus().then(setWhisperStatus);
+    void window.elsApi.scripts
+      .list()
+      .then((list) => setChunkScripts(list.filter((s) => s.itemType === 'chunk')));
+    const unsubMedia = window.elsApi.media.onTaskProgress((p) => {
+      if (p.taskType === 'download_model' || p.taskType === 'install_whisper') {
+        setMediaProgress(p);
+      }
+    });
+    const unsubKokoro = window.elsApi.audioHost.onKokoroStatus(setKokoroStatus);
+    return () => {
+      unsubMedia();
+      unsubKokoro();
+    };
   }, []);
+
+  const handleInstallWhisper = async (): Promise<void> => {
+    setMediaBusy('install-whisper');
+    try {
+      const next = await window.elsApi.media.installWhisperViaBrew();
+      setWhisperStatus(next);
+    } catch (err) {
+      setMediaProgress({
+        taskType: 'install_whisper',
+        stage: 'error',
+        percent: 0,
+        message: (err as Error).message,
+        done: true,
+        error: (err as Error).message,
+      });
+    } finally {
+      setMediaBusy(null);
+    }
+  };
+
+  const handleDownloadModel = async (modelId: WhisperModelId): Promise<void> => {
+    setMediaBusy(`download-${modelId}`);
+    try {
+      const next = await window.elsApi.media.downloadWhisperModel(modelId);
+      setWhisperStatus(next);
+      setSettings(await window.elsApi.settings.get());
+    } catch (err) {
+      setMediaProgress({
+        taskType: 'download_model',
+        stage: 'error',
+        percent: 0,
+        message: (err as Error).message,
+        done: true,
+        error: (err as Error).message,
+      });
+    } finally {
+      setMediaBusy(null);
+    }
+  };
+
+  const handleTestGemini = async (): Promise<void> => {
+    setMediaBusy('test-gemini');
+    setGeminiTestResult(null);
+    try {
+      const res = await window.elsApi.media.testGeminiConnection();
+      setGeminiTestResult(res);
+    } finally {
+      setMediaBusy(null);
+    }
+  };
 
   const updateSettings = async (patch: Partial<AppSettings>): Promise<void> => {
     const next = await window.elsApi.settings.update(patch);
@@ -63,15 +149,17 @@ export const SettingsPage: React.FC = () => {
       if (res.source === 'macos-say') {
         setPreviewStatus({
           kind: 'fallback',
-          text: `当前网络直连微软语音超时，已临时降级为 macOS 离线${profile.gender === 'male' ? '男声 (Daniel)' : '女声 (Samantha)'}试听；可稍后重试、开启系统代理或配置 OpenAI 顶配播客语音。`,
+          text: `当前网络直连微软语音超时，已临时降级为 macOS 离线${profile.gender === 'male' ? '男声 (Daniel)' : '女声 (Samantha)'}试听；推荐切换为「本地 Kokoro」获得 0 超时自然美音。`,
         });
       } else {
         const srcLabel =
-          res.source === 'openai-tts'
-            ? 'OpenAI 顶配播客'
-            : res.source === 'cache'
-              ? '高清本地缓存'
-              : 'Edge 96kbps 高清美音';
+          res.source === 'kokoro-local'
+            ? 'Kokoro 本地神经美音'
+            : res.source === 'openai-tts'
+              ? 'OpenAI 顶配播客'
+              : res.source === 'cache'
+                ? '本地高清缓存'
+                : 'Edge 96kbps 云端美音';
         setPreviewStatus({
           kind: 'ok',
           text: `正在播放 ${profile.name}（${profile.style} · ${srcLabel}）`,
@@ -89,7 +177,19 @@ export const SettingsPage: React.FC = () => {
 
   if (!settings) return null;
 
+  const isKokoro = settings.voices.engine === 'kokoro';
   const isOpenAi = settings.voices.engine === 'openai';
+  const isEdge = settings.voices.engine === 'edge';
+  const activeVoicePool = isKokoro
+    ? KOKORO_PODCAST_VOICES
+    : isOpenAi
+      ? OPENAI_PODCAST_VOICES
+      : US_PODCAST_VOICES;
+
+  const handlePrepareKokoro = async (): Promise<void> => {
+    const next = await window.elsApi.audioHost.prepareKokoro();
+    setKokoroStatus(next);
+  };
 
   return (
     <div className="max-w-4xl mx-auto space-y-5">
@@ -105,10 +205,10 @@ export const SettingsPage: React.FC = () => {
           <div className="space-y-0.5">
             <div className="flex items-center gap-2 text-sm font-semibold text-white">
               <Mic className="w-4 h-4 text-indigo-300" />
-              美式播客主播团（自然美音 · 96kbps 高清 · 原生神经语速）
+              美式播客主播团（100% 本地神经语音 · 零网络卡顿）
             </div>
             <p className="text-[11px] text-slate-400">
-              已消除前端变速机械失真，可直接点击 🔊 试听每位美式主播的真实语感，挑选最顺耳的声音。
+              默认搭载开源 Kokoro-82M 本地离线神经模型，不依赖微软云端接口、永不超时，男女美式播客声线随时试听切换。
             </p>
           </div>
 
@@ -116,15 +216,28 @@ export const SettingsPage: React.FC = () => {
           <div className="inline-flex rounded-xl bg-black/35 border border-white/10 p-1 text-xs">
             <button
               onClick={() =>
+                void updateSettings({ voices: { ...settings.voices, engine: 'kokoro' } })
+              }
+              className={`px-3 py-1 rounded-lg font-medium flex items-center gap-1 transition ${
+                isKokoro
+                  ? 'bg-emerald-500 text-slate-950 font-semibold shadow-sm'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Cpu className="w-3 h-3" />
+              本地 Kokoro（推荐）
+            </button>
+            <button
+              onClick={() =>
                 void updateSettings({ voices: { ...settings.voices, engine: 'edge' } })
               }
               className={`px-3 py-1 rounded-lg font-medium transition ${
-                !isOpenAi
+                isEdge
                   ? 'bg-indigo-500 text-white shadow-sm'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              免费高清美音（推荐）
+              Edge 云端
             </button>
             <button
               onClick={() =>
@@ -137,10 +250,64 @@ export const SettingsPage: React.FC = () => {
               }`}
             >
               <Sparkles className="w-3 h-3" />
-              OpenAI 顶配播客
+              OpenAI 顶配
             </button>
           </div>
         </div>
+
+        {/* Kokoro Local Model Status Card */}
+        {isKokoro && kokoroStatus && (
+          <div
+            className={`rounded-xl border px-4 py-3 text-xs space-y-2 ${
+              kokoroStatus.state === 'ready'
+                ? 'bg-emerald-500/10 border-emerald-400/25'
+                : kokoroStatus.state === 'error'
+                  ? 'bg-rose-500/12 border-rose-400/30'
+                  : 'bg-sky-500/10 border-sky-400/25'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                {kokoroStatus.state === 'ready' ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0" />
+                ) : kokoroStatus.state === 'downloading' || kokoroStatus.state === 'initializing' ? (
+                  <Loader2 className="w-4 h-4 text-sky-300 animate-spin shrink-0" />
+                ) : (
+                  <DownloadCloud className="w-4 h-4 text-sky-300 shrink-0" />
+                )}
+                <span className="text-slate-100">
+                  {kokoroStatus.state === 'ready'
+                    ? `Kokoro-82M 本地神经语音引擎已就绪（${formatBytes(kokoroStatus.totalBytes)} · 100% 离线运行，无网络超时）`
+                    : kokoroStatus.state === 'downloading'
+                      ? `正在从 ${kokoroStatus.mirrorName || '高速镜像'} 下载 Kokoro-82M 本地模型：${kokoroStatus.progressPct}%（${formatBytes(kokoroStatus.downloadedBytes)} / ${formatBytes(kokoroStatus.totalBytes)}）`
+                      : kokoroStatus.state === 'initializing'
+                        ? '模型下载完成，正在加载本地 ONNX 推理引擎…'
+                        : kokoroStatus.state === 'error'
+                          ? `本地模型准备失败：${kokoroStatus.error}`
+                          : '首次使用需下载一次 ~88 MB 本地神经语音模型（约 20 秒），之后永久 100% 离线畅听'}
+                </span>
+              </div>
+
+              {(kokoroStatus.state === 'not_downloaded' || kokoroStatus.state === 'error') && (
+                <button
+                  onClick={() => void handlePrepareKokoro()}
+                  className="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold transition"
+                >
+                  立即下载模型
+                </button>
+              )}
+            </div>
+
+            {(kokoroStatus.state === 'downloading' || kokoroStatus.state === 'initializing') && (
+              <div className="h-1.5 w-full rounded-full bg-black/35 overflow-hidden">
+                <div
+                  className="h-full bg-gradient-to-r from-emerald-400 to-sky-400 transition-all duration-200"
+                  style={{ width: `${kokoroStatus.progressPct}%` }}
+                />
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Realism Boost Toggle */}
         <div className="text-xs">
@@ -156,9 +323,9 @@ export const SettingsPage: React.FC = () => {
               className="accent-indigo-500 mt-0.5"
             />
             <div>
-              <div className="font-medium text-slate-100">单词读音优先使用「真人母语录音」</div>
+              <div className="font-medium text-slate-100">单词读音覆盖为「在线词典录音」（默认关闭）</div>
               <div className="text-[11px] text-slate-400 mt-0.5">
-                单字播报走词典真人录音，例句走高清美式播客语音；单次练习全程固定由你开练前选好的同一位主播播报。
+                保持关闭时，单词与例句全程统一由你选定的美式男/女主播发声；开启后单字将改用词典女声录音（可能与男主播声音不一致）。
               </div>
             </div>
           </label>
@@ -266,24 +433,32 @@ export const SettingsPage: React.FC = () => {
         <div className="space-y-2">
           <div className="flex items-center justify-between text-[11px] text-slate-400">
             <span>
-              {isOpenAi
-                ? '选择默认 OpenAI 美式播客主播（填好 Key 后点击 🔊 试听，开练前也可随时切换）'
-                : '点击卡片设为默认美式主播，点击 🔊 立即试听真实播客例句（每次开练前也可在「听力训练」页自由切换）'}
+              {isKokoro
+                ? '点击卡片设为默认本地美式主播，点击 🔊 立即本地离线试听（4 位女主 + 4 位男主，每次开练前也可随时切换）'
+                : isOpenAi
+                  ? '选择默认 OpenAI 美式播客主播（填好 Key 后点击 🔊 试听，开练前也可随时切换）'
+                  : '点击卡片设为默认 Edge 云端主播，点击 🔊 试听（国内直连若不稳定建议切回「本地 Kokoro」）'}
             </span>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            {(isOpenAi ? OPENAI_PODCAST_VOICES : US_PODCAST_VOICES).map((profile) => {
-              const isPrimary = isOpenAi
-                ? settings.voices.openai.voice === profile.id
-                : settings.voices.enUsVoice === profile.id;
+            {activeVoicePool.map((profile) => {
+              const isPrimary = isKokoro
+                ? settings.voices.kokoroVoice === profile.id
+                : isOpenAi
+                  ? settings.voices.openai.voice === profile.id
+                  : settings.voices.enUsVoice === profile.id;
               const isPreviewing = previewingVoiceId === profile.id;
 
               return (
                 <div
                   key={profile.id}
                   onClick={() => {
-                    if (isOpenAi) {
+                    if (isKokoro) {
+                      void updateSettings({
+                        voices: { ...settings.voices, kokoroVoice: profile.id },
+                      });
+                    } else if (isOpenAi) {
                       void updateSettings({
                         voices: {
                           ...settings.voices,
@@ -332,7 +507,7 @@ export const SettingsPage: React.FC = () => {
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
-                        void handlePreviewVoice(isOpenAi ? 'openai' : 'edge', profile);
+                        void handlePreviewVoice(settings.voices.engine, profile);
                       }}
                       title={`试听 ${profile.name}`}
                       className="shrink-0 flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/8 hover:bg-indigo-500/30 border border-white/10 text-[11px] text-slate-200 transition"
@@ -397,6 +572,296 @@ export const SettingsPage: React.FC = () => {
             />
             <span>强制纯离线 macOS 语音（断网时默认也会自动兜底）</span>
           </label>
+        </div>
+      </section>
+
+      {/* Video Intensive Listening Engine (Local Whisper + Optional Gemini AI) */}
+      <section className="rounded-2xl bg-[#141822] border border-white/8 p-5 space-y-4">
+        <div className="space-y-0.5">
+          <div className="flex items-center gap-2 text-sm font-semibold text-white">
+            <Film className="w-4 h-4 text-emerald-300" />
+            视频精听引擎（本地 Whisper 离线转写 + 可选 Gemini AI 翻译与连读标注）
+          </div>
+          <p className="text-[11px] text-slate-400">
+            每个视频仅需识别与翻译一次，结果永久写入本地 SQLite，后续打开或推送悬浮窗 100% 离线零成本复用。
+          </p>
+        </div>
+
+        {/* Live download / install progress */}
+        {mediaProgress && (
+          <div
+            className={`rounded-xl px-3.5 py-2.5 text-xs border space-y-1.5 ${
+              mediaProgress.error
+                ? 'bg-rose-500/15 border-rose-500/30 text-rose-200'
+                : mediaProgress.done
+                  ? 'bg-emerald-500/12 border-emerald-400/30 text-emerald-200'
+                  : 'bg-indigo-500/12 border-indigo-400/30 text-indigo-100'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5">
+                {!mediaProgress.done && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {mediaProgress.message}
+              </span>
+              {!mediaProgress.done && mediaProgress.percent >= 0 && (
+                <span className="font-mono">{mediaProgress.percent}%</span>
+              )}
+            </div>
+            {!mediaProgress.done && (
+              <div className="h-1.5 w-full rounded-full bg-black/40 overflow-hidden">
+                <div
+                  className={`h-full bg-gradient-to-r from-emerald-400 to-indigo-400 transition-all ${
+                    mediaProgress.percent < 0 ? 'w-1/2 animate-pulse' : ''
+                  }`}
+                  style={mediaProgress.percent >= 0 ? { width: `${mediaProgress.percent}%` } : undefined}
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Local Whisper.cpp Config */}
+        <div className="rounded-xl bg-black/25 border border-white/8 p-4 space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-semibold text-slate-100">
+              <Cpu className="w-4 h-4 text-emerald-300" />
+              本地 Whisper.cpp 离线转写（高精度时间戳 · 0 费用）
+              {whisperStatus?.binaryFound ? (
+                <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/18 text-emerald-300 border border-emerald-400/30 flex items-center gap-1">
+                  <CheckCircle2 className="w-3 h-3" /> 已安装
+                </span>
+              ) : (
+                <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/18 text-amber-300 border border-amber-400/30 flex items-center gap-1">
+                  <AlertCircle className="w-3 h-3" /> 未安装
+                </span>
+              )}
+            </div>
+
+            {!whisperStatus?.binaryFound && whisperStatus?.brewFound && (
+              <button
+                disabled={mediaBusy !== null}
+                onClick={() => void handleInstallWhisper()}
+                className="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-semibold flex items-center gap-1 transition"
+              >
+                {mediaBusy === 'install-whisper' ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Download className="w-3 h-3" />
+                )}
+                一键 Homebrew 安装 whisper-cpp
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            <label className="space-y-1">
+              <span className="text-[11px] text-slate-400">
+                whisper-cli 路径（留空则自动探测 Homebrew / PATH）
+              </span>
+              <input
+                value={settings.media.whisper.customBinaryPath}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  void updateSettings({
+                    media: {
+                      ...settings.media,
+                      whisper: { ...settings.media.whisper, customBinaryPath: val },
+                    },
+                  }).then(() => window.elsApi.media.getWhisperStatus().then(setWhisperStatus));
+                }}
+                placeholder={whisperStatus?.binaryPath || '/opt/homebrew/bin/whisper-cli'}
+                className="w-full rounded-lg bg-black/40 border border-white/10 px-2.5 py-1.5 text-slate-100 font-mono text-[11px] focus:outline-none focus:border-emerald-400"
+              />
+            </label>
+
+            <label className="space-y-1">
+              <span className="text-[11px] text-slate-400">悬浮窗视频精听默认播报模板</span>
+              <select
+                value={settings.media.defaultChunkScriptId}
+                onChange={(e) =>
+                  void updateSettings({
+                    media: { ...settings.media, defaultChunkScriptId: e.target.value },
+                  })
+                }
+                className="w-full rounded-lg bg-black/40 border border-white/10 px-2.5 py-1.5 text-slate-100"
+              >
+                {chunkScripts.map((cs) => (
+                  <option key={cs.id} value={cs.id} className="bg-slate-900">
+                    {cs.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={settings.media.whisper.autoMergeSentences}
+              onChange={(e) =>
+                void updateSettings({
+                  media: {
+                    ...settings.media,
+                    whisper: { ...settings.media.whisper, autoMergeSentences: e.target.checked },
+                  },
+                })
+              }
+              className="accent-emerald-500"
+            />
+            <span>自动智能合句（把零碎短字幕按标点与停顿合并为完整英文句子，精听体验更自然）</span>
+          </label>
+
+          {/* Offline Models Grid */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+            {WHISPER_MODELS.map((m) => {
+              const installed = whisperStatus?.installedModels.includes(m.id);
+              const isSelected = settings.media.whisper.model === m.id;
+              return (
+                <div
+                  key={m.id}
+                  className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 ${
+                    isSelected && installed
+                      ? 'bg-emerald-500/12 border-emerald-400/35'
+                      : 'bg-white/[0.03] border-white/8'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-semibold text-white">{m.label}</span>
+                      <span className="text-[10px] font-mono text-slate-400">{m.sizeLabel}</span>
+                    </div>
+                    <p className="text-[10.5px] text-slate-400 truncate mt-0.5">{m.description}</p>
+                  </div>
+                  {installed ? (
+                    <button
+                      onClick={() =>
+                        void updateSettings({
+                          media: {
+                            ...settings.media,
+                            whisper: { ...settings.media.whisper, model: m.id },
+                          },
+                        }).then(() => window.elsApi.media.getWhisperStatus().then(setWhisperStatus))
+                      }
+                      className={`shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-medium ${
+                        isSelected
+                          ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/35'
+                          : 'bg-white/8 hover:bg-white/15 text-slate-200'
+                      }`}
+                    >
+                      {isSelected ? '使用中' : '选用'}
+                    </button>
+                  ) : (
+                    <button
+                      disabled={mediaBusy !== null}
+                      onClick={() => void handleDownloadModel(m.id)}
+                      className="shrink-0 px-2.5 py-1 rounded-lg bg-indigo-500 hover:bg-indigo-400 disabled:opacity-50 text-white text-[11px] font-semibold flex items-center gap-1"
+                    >
+                      {mediaBusy === `download-${m.id}` ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Download className="w-3 h-3" />
+                      )}
+                      下载
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Optional Gemini AI Config */}
+        <div className="rounded-xl bg-black/25 border border-sky-400/25 p-4 space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span className="font-semibold text-sky-200 flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5" />
+                Gemini AI 翻译、连读标注与生词解析（可选 · Google AI Studio 免费 API Key 可直接用）
+              </span>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                前往 aistudio.google.com 免费获取 API Key；不填时本地 Whisper 与 SRT 逐句精听依然 100% 可用。
+              </p>
+            </div>
+            <button
+              disabled={mediaBusy !== null || !settings.media.gemini.apiKey.trim()}
+              onClick={() => void handleTestGemini()}
+              className="px-3 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 disabled:opacity-45 border border-sky-400/35 text-sky-200 font-medium flex items-center gap-1 transition"
+            >
+              {mediaBusy === 'test-gemini' ? <Loader2 className="w-3 h-3 animate-spin" /> : null}
+              测试连接
+            </button>
+          </div>
+
+          {geminiTestResult && (
+            <div
+              className={`rounded-lg px-3 py-1.5 text-[11px] border ${
+                geminiTestResult.ok
+                  ? 'bg-emerald-500/12 border-emerald-400/30 text-emerald-200'
+                  : 'bg-rose-500/15 border-rose-500/30 text-rose-200'
+              }`}
+            >
+              {geminiTestResult.message}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+            <label className="space-y-1">
+              <span className="text-[11px] text-slate-400">Gemini API Key</span>
+              <input
+                type="password"
+                value={settings.media.gemini.apiKey}
+                onChange={(e) =>
+                  void updateSettings({
+                    media: {
+                      ...settings.media,
+                      gemini: { ...settings.media.gemini, apiKey: e.target.value },
+                    },
+                  })
+                }
+                placeholder="AIza..."
+                className="w-full rounded-lg bg-black/40 border border-white/10 px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-sky-400"
+              />
+            </label>
+
+            <label className="space-y-1">
+              <span className="text-[11px] text-slate-400">Base URL（支持中转/代理）</span>
+              <input
+                value={settings.media.gemini.baseUrl}
+                onChange={(e) =>
+                  void updateSettings({
+                    media: {
+                      ...settings.media,
+                      gemini: { ...settings.media.gemini, baseUrl: e.target.value },
+                    },
+                  })
+                }
+                placeholder="https://generativelanguage.googleapis.com"
+                className="w-full rounded-lg bg-black/40 border border-white/10 px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-sky-400"
+              />
+            </label>
+
+            <label className="space-y-1">
+              <span className="text-[11px] text-slate-400">Gemini 模型</span>
+              <select
+                value={settings.media.gemini.model}
+                onChange={(e) =>
+                  void updateSettings({
+                    media: {
+                      ...settings.media,
+                      gemini: { ...settings.media.gemini, model: e.target.value },
+                    },
+                  })
+                }
+                className="w-full rounded-lg bg-black/40 border border-white/10 px-2.5 py-1.5 text-slate-100"
+              >
+                {GEMINI_MODEL_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id} className="bg-slate-900">
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
         </div>
       </section>
 

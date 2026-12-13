@@ -1,5 +1,5 @@
 import type { MasteryStatus, StudyItem, WordItemPayload } from '@shared/models/study-item';
-import { WORD_STEP_META, type PlaybackScript, type PlaybackStep } from '@shared/models/playback-script';
+import { ALL_STEP_META, type PlaybackScript, type PlaybackStep } from '@shared/models/playback-script';
 import {
   ALL_DUE_COLLECTION_ID,
   type ActiveStepSummary,
@@ -93,7 +93,7 @@ export class PlaybackCoordinator {
       return {
         stepId,
         kind: seg.stepKind,
-        shortLabel: WORD_STEP_META[seg.stepKind]?.shortLabel ?? seg.stepLabel,
+        shortLabel: ALL_STEP_META[seg.stepKind]?.shortLabel ?? seg.stepLabel,
         active: idx === activeStepOrderIdx,
         completed: activeStepOrderIdx > -1 && idx < activeStepOrderIdx,
       };
@@ -132,11 +132,18 @@ export class PlaybackCoordinator {
   }
 
   private resolveSessionUsVoice(voices: VoiceSettings, overrideVoiceId?: string): string {
-    const requested = overrideVoiceId ?? this.sessionConfig?.usVoiceId;
-    if (requested?.trim()) return requested.trim();
+    const requested = (overrideVoiceId ?? this.sessionConfig?.usVoiceId)?.trim();
+    if (voices.engine === 'kokoro') {
+      if (requested && /^[ab][fm]_/i.test(requested)) return requested;
+      return voices.kokoroVoice || 'af_heart';
+    }
     if (voices.engine === 'openai' && voices.openai.apiKey.trim()) {
+      if (requested && !requested.startsWith('en-') && !/^[ab][fm]_/i.test(requested)) {
+        return requested;
+      }
       return voices.openai.voice || 'coral';
     }
+    if (requested && requested.startsWith('en-')) return requested;
     return voices.enUsVoice;
   }
 
@@ -257,6 +264,7 @@ export class PlaybackCoordinator {
 
     const isGlobalDue = config.collectionId === ALL_DUE_COLLECTION_ID;
     let collectionName = '今日到期复习';
+    let collectionKind: 'wordbook' | 'media_pack' = 'wordbook';
     let items: StudyItem[];
 
     if (isGlobalDue) {
@@ -267,16 +275,35 @@ export class PlaybackCoordinator {
     } else {
       const collection = this.wordbooks.getCollection(config.collectionId);
       if (!collection) {
-        throw new Error('找不到所选词库');
+        throw new Error('找不到所选词库或视频精听包');
       }
       collectionName = collection.name;
+      collectionKind = collection.kind;
       items = this.wordbooks.listItems(config.collectionId, config.filter);
       if (items.length === 0) {
-        throw new Error('当前筛选条件下没有可练习的单词');
+        throw new Error(
+          collectionKind === 'media_pack'
+            ? '当前筛选条件下没有可播放的视频句子'
+            : '当前筛选条件下没有可练习的单词',
+        );
       }
     }
 
-    const script = this.scripts.get(config.scriptId) ?? this.scripts.list()[0];
+    const expectedItemType = collectionKind === 'media_pack' ? 'chunk' : 'word';
+    const allScripts = this.scripts.list();
+    let script = this.scripts.get(config.scriptId);
+    if (!script || script.itemType !== expectedItemType) {
+      const appSettings = this.settings.get();
+      const preferredId =
+        expectedItemType === 'chunk'
+          ? appSettings.media.defaultChunkScriptId
+          : appSettings.defaultScriptId;
+      script =
+        allScripts.find((s) => s.id === preferredId && s.itemType === expectedItemType) ??
+        allScripts.find((s) => s.itemType === expectedItemType) ??
+        allScripts[0] ??
+        null;
+    }
     if (!script) {
       throw new Error('找不到可用的播报模板');
     }
@@ -552,7 +579,7 @@ export class PlaybackCoordinator {
     if (this.sessionConfig) this.sessionConfig.globalRate = clamped;
 
     const activeSeg = this.segments[this.segmentIndex];
-    if (activeSeg && activeSeg.kind === 'tts') {
+    if (activeSeg && (activeSeg.kind === 'tts' || activeSeg.kind === 'media_slice')) {
       const step = this.activeScript?.steps.find((s) => s.id === activeSeg.stepId);
       const effectiveRate = Math.max(0.5, Math.min(2.0, Number(((step?.rate ?? 1.0) * clamped).toFixed(2))));
       await this.windowManager.sendToAudioHost(IPC_CHANNELS.AUDIO_SET_RATE, effectiveRate);
@@ -705,6 +732,28 @@ export class PlaybackCoordinator {
       return;
     }
 
+    if (seg.kind === 'media_slice') {
+      if (!seg.mediaSourceId || seg.startMs === undefined || seg.endMs === undefined) {
+        void this.advanceSegment(currentEpoch);
+        return;
+      }
+      this.status = 'playing';
+      this.audioSource = 'media-slice';
+      this.activeHostName = '视频原声';
+      this.lastError = null;
+      this.emitSnapshot();
+
+      await this.windowManager.sendToAudioHost(IPC_CHANNELS.AUDIO_PLAY_SEGMENT, {
+        epoch: currentEpoch,
+        segmentId: seg.id,
+        audioUrl: `els-media://audio/${encodeURIComponent(seg.mediaSourceId)}`,
+        playbackRate: seg.rate,
+        startMs: seg.startMs,
+        endMs: seg.endMs,
+      });
+      return;
+    }
+
     this.status = 'loading';
     this.emitSnapshot();
 
@@ -714,8 +763,10 @@ export class PlaybackCoordinator {
 
       this.status = 'playing';
       this.audioSource = resolved.source;
-      this.activeHostName =
-        resolved.source === 'human-dict'
+      const isFastZh = seg.language === 'zh-CN' && this.settings.get().voices.engine === 'kokoro';
+      this.activeHostName = isFastZh
+        ? '中文'
+        : resolved.source === 'human-dict'
           ? '真人词典'
           : seg.voice
             ? findVoiceDisplayName(seg.voice)

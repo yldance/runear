@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import type {
+  CollectionKind,
   CollectionWithStats,
   MasteryStatus,
   StudyCollection,
@@ -59,8 +60,10 @@ function rowToStudyItem(row: StudyItemRow): StudyItem {
 export class WordbookRepository {
   constructor(private db: LocalDatabase) {}
 
-  listCollections(): CollectionWithStats[] {
+  listCollections(kind?: CollectionKind): CollectionWithStats[] {
     const todayEnd = endOfLocalDayMs(Date.now());
+    const whereClause = kind ? 'WHERE c.kind = ?' : '';
+    const params: unknown[] = kind ? [todayEnd, kind] : [todayEnd];
     const rows = this.db.all<{
       id: string;
       name: string;
@@ -88,10 +91,11 @@ export class WordbookRepository {
         SUM(CASE WHEN i.mastery_status = 'hard' OR (i.next_review_at IS NOT NULL AND i.next_review_at <= ?) THEN 1 ELSE 0 END) AS due_count
       FROM collections c
       LEFT JOIN study_items i ON i.collection_id = c.id
+      ${whereClause}
       GROUP BY c.id
       ORDER BY c.created_at ASC
     `,
-      [todayEnd],
+      params,
     );
 
     return rows.map((r) => ({

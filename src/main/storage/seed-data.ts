@@ -65,6 +65,47 @@ export const BUILTIN_SCRIPTS: Omit<PlaybackScript, 'createdAt' | 'updatedAt'>[] 
   },
 ];
 
+export const BUILTIN_CHUNK_SCRIPTS: Omit<PlaybackScript, 'createdAt' | 'updatedAt'>[] = [
+  {
+    id: 'builtin-chunk-intensive',
+    name: '视频逐句精听（原声+慢速+中译）',
+    description: '原声两遍 → 留白跟读 → 0.8x 慢速听清连读 → 中文翻译 → 原声收尾',
+    itemType: 'chunk',
+    isBuiltin: true,
+    steps: [
+      { id: 'c1', kind: 'chunk_audio', enabled: true, repeat: 2, rate: 1.0, pauseAfterMs: 450 },
+      { id: 'c2', kind: 'pause', enabled: true, repeat: 1, rate: 1.0, pauseAfterMs: 0, durationMs: 1600 },
+      { id: 'c3', kind: 'chunk_audio', enabled: true, repeat: 1, rate: 0.8, pauseAfterMs: 500 },
+      { id: 'c4', kind: 'chunk_zh', enabled: true, repeat: 1, rate: 1.05, pauseAfterMs: 500 },
+      { id: 'c5', kind: 'chunk_audio', enabled: true, repeat: 1, rate: 1.0, pauseAfterMs: 700 },
+    ],
+  },
+  {
+    id: 'builtin-chunk-blind',
+    name: '原声盲听磨耳朵（纯英原声）',
+    description: '无中文干扰，常速两遍 + 留白 + 0.85x 精听，专注抓连读与语调',
+    itemType: 'chunk',
+    isBuiltin: true,
+    steps: [
+      { id: 'cb1', kind: 'chunk_audio', enabled: true, repeat: 2, rate: 1.0, pauseAfterMs: 550 },
+      { id: 'cb2', kind: 'pause', enabled: true, repeat: 1, rate: 1.0, pauseAfterMs: 0, durationMs: 1200 },
+      { id: 'cb3', kind: 'chunk_audio', enabled: true, repeat: 1, rate: 0.85, pauseAfterMs: 700 },
+    ],
+  },
+  {
+    id: 'builtin-chunk-shadow',
+    name: '跟读模仿（原声+长留白）',
+    description: '原声播完后留出 2.6 秒跟读复述窗口，再播一遍核对口语节奏',
+    itemType: 'chunk',
+    isBuiltin: true,
+    steps: [
+      { id: 'cs1', kind: 'chunk_audio', enabled: true, repeat: 1, rate: 0.95, pauseAfterMs: 300 },
+      { id: 'cs2', kind: 'pause', enabled: true, repeat: 1, rate: 1.0, pauseAfterMs: 0, durationMs: 2600 },
+      { id: 'cs3', kind: 'chunk_audio', enabled: true, repeat: 1, rate: 1.0, pauseAfterMs: 750 },
+    ],
+  },
+];
+
 export const SEED_COLLECTIONS: SeedCollection[] = [
   {
     id: 'col-workplace-starter',
@@ -626,7 +667,29 @@ export function seedDatabaseIfEmpty(db: LocalDatabase): void {
   const existingScripts = db.get<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM playback_scripts');
   if (!existingScripts || existingScripts.cnt === 0) {
     db.transaction(() => {
-      for (const script of BUILTIN_SCRIPTS) {
+      for (const script of [...BUILTIN_SCRIPTS, ...BUILTIN_CHUNK_SCRIPTS]) {
+        db.run(
+          `INSERT INTO playback_scripts (id, name, description, item_type, is_builtin, steps_json, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            script.id,
+            script.name,
+            script.description,
+            script.itemType,
+            script.isBuiltin ? 1 : 0,
+            JSON.stringify(script.steps),
+            now,
+            now,
+          ],
+        );
+      }
+    });
+  } else {
+    // Ensure built-in chunk scripts exist for upgraded local databases
+    db.transaction(() => {
+      for (const script of BUILTIN_CHUNK_SCRIPTS) {
+        const exists = db.get<{ id: string }>('SELECT id FROM playback_scripts WHERE id = ?', [script.id]);
+        if (exists) continue;
         db.run(
           `INSERT INTO playback_scripts (id, name, description, item_type, is_builtin, steps_json, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,

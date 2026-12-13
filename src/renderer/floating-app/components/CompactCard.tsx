@@ -15,7 +15,7 @@ import {
   Star,
   X,
 } from 'lucide-react';
-import { isWordStudyItem } from '@shared/models/study-item';
+import { isChunkStudyItem, isWordStudyItem } from '@shared/models/study-item';
 import type { AudioSourceKind, PlaybackSnapshot } from '@shared/models/session';
 
 interface CompactCardProps {
@@ -31,6 +31,11 @@ function sourceBadge(
   hostName?: string,
 ): { label: string; cls: string } | null {
   switch (source) {
+    case 'kokoro-local':
+      return {
+        label: hostName ? `${hostName}·本地` : 'Kokoro本地',
+        cls: 'bg-emerald-500/20 text-emerald-200 border-emerald-400/30',
+      };
     case 'human-dict':
       return { label: '真人', cls: 'bg-emerald-500/20 text-emerald-200 border-emerald-400/30' };
     case 'openai-tts':
@@ -41,6 +46,8 @@ function sourceBadge(
       return { label: hostName ? `${hostName}·缓存` : '缓存', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/20' };
     case 'macos-say':
       return { label: '离线', cls: 'bg-amber-500/15 text-amber-300 border-amber-400/20' };
+    case 'media-slice':
+      return { label: '原声', cls: 'bg-cyan-500/20 text-cyan-200 border-cyan-400/30' };
     case 'silence':
       return { label: '留白', cls: 'bg-slate-500/20 text-slate-300 border-slate-400/20' };
     default:
@@ -58,6 +65,7 @@ export const CompactCard: React.FC<CompactCardProps> = ({
   const isPlaying = snapshot?.status === 'playing' || snapshot?.status === 'loading';
   const item = snapshot?.currentItem ?? null;
   const word = item && isWordStudyItem(item) ? item.payload : null;
+  const chunk = item && isChunkStudyItem(item) ? item.payload : null;
   const badge = sourceBadge(snapshot?.audioSource ?? null, snapshot?.activeHostName);
 
   const progressPct =
@@ -222,6 +230,67 @@ export const CompactCard: React.FC<CompactCardProps> = ({
               </div>
             )}
           </>
+        ) : chunk ? (
+          <>
+            <div className="min-h-0">
+              <div className="flex items-start justify-between gap-2">
+                <p
+                  className={`text-[13px] font-semibold text-white leading-snug line-clamp-2 transition-all duration-200 ${
+                    isBlurred ? 'blur-[7px] opacity-60 select-none' : ''
+                  }`}
+                >
+                  {chunk.transcript}
+                </p>
+
+                {snapshot?.activeStepLabel && (
+                  <span className="shrink-0 text-[10px] font-medium px-1.5 py-0.5 rounded-md bg-cyan-500/20 text-cyan-200 border border-cyan-400/25">
+                    {snapshot.activeStepLabel}
+                  </span>
+                )}
+              </div>
+
+              {chunk.translationZh && (
+                <p
+                  className={`mt-1 text-[11px] text-slate-300/90 leading-snug line-clamp-1 transition-all duration-200 ${
+                    isBlurred ? 'blur-[6px] opacity-55 select-none' : ''
+                  }`}
+                >
+                  {snapshot?.activeStepKind === 'pause' ? '留白跟读 / 复述整句…' : chunk.translationZh}
+                </p>
+              )}
+
+              {!isBlurred && chunk.linkingNotes.length > 0 && (
+                <div className="text-[10px] text-sky-300/85 mt-0.5 truncate">
+                  连读：{chunk.linkingNotes[0]}
+                </div>
+              )}
+
+              {isBlurred && (
+                <div className="text-[10px] text-violet-300/80 mt-0.5">
+                  盲听遮罩中 · 鼠标悬停或按 ⌥B 偷看原句
+                </div>
+              )}
+            </div>
+
+            {snapshot && snapshot.activeSteps.length > 0 && (
+              <div className="flex items-center gap-1 overflow-hidden pt-1">
+                {snapshot.activeSteps.map((st) => (
+                  <span
+                    key={st.stepId}
+                    className={`text-[9.5px] px-1.5 py-[1px] rounded transition-all truncate ${
+                      st.active
+                        ? 'bg-cyan-500/30 text-cyan-100 border border-cyan-400/50 font-semibold'
+                        : st.completed
+                          ? 'bg-emerald-500/12 text-emerald-300/80 border border-emerald-400/15'
+                          : 'bg-white/4 text-slate-500 border border-white/6'
+                    }`}
+                  >
+                    {st.shortLabel}
+                  </span>
+                ))}
+              </div>
+            )}
+          </>
         ) : (
           <div className="flex-1 flex flex-col items-center justify-center text-center gap-2">
             <span className="text-xs text-slate-400">
@@ -324,7 +393,7 @@ export const CompactCard: React.FC<CompactCardProps> = ({
               }`}
             >
               <Check className="w-3 h-3" />
-              熟词
+              {chunk ? '已懂' : '熟词'}
             </button>
             <button
               onClick={() =>

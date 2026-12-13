@@ -1,11 +1,22 @@
 import fs from 'fs';
 import path from 'path';
 import { Readable } from 'stream';
-import { app, ipcMain, protocol, session, shell } from 'electron';
+import { app, dialog, ipcMain, net, protocol, session, shell } from 'electron';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { IPC_CHANNELS, type VoicePreviewRequest } from '@shared/ipc/channels';
 import type { ListeningSessionConfig, LoopMode, SessionFilter } from '@shared/models/session';
-import type { MasteryStatus, WordItemPayload } from '@shared/models/study-item';
+import type {
+  ChunkItemPayload,
+  CollectionKind,
+  MasteryStatus,
+  WordItemPayload,
+} from '@shared/models/study-item';
+import type {
+  ImportMediaRequest,
+  ImportSubtitleRequest,
+  TranscribeMediaRequest,
+  WhisperModelId,
+} from '@shared/models/media';
 import type { PlaybackScript, PlaybackStep } from '@shared/models/playback-script';
 import type { AppSettings, FloatingMode } from '@shared/models/settings';
 import { LocalDatabase } from './storage/database';
@@ -13,7 +24,10 @@ import { seedDatabaseIfEmpty } from './storage/seed-data';
 import { WordbookRepository } from './storage/repositories/wordbook-repo';
 import { ScriptRepository } from './storage/repositories/script-repo';
 import { SettingsRepository } from './storage/repositories/settings-repo';
+import { MediaRepository } from './storage/repositories/media-repo';
 import { AudioService } from './audio/audio-service';
+import { KokoroTtsProvider } from './audio/kokoro-provider';
+import { MediaService } from './media/media-service';
 import { CatalogService, DEFAULT_CONTRIBUTE_URL } from './catalog/catalog-service';
 import { WindowManager } from './windows/window-manager';
 import { GlobalShortcutManager } from './shortcuts/shortcut-manager';
@@ -29,57 +43,121 @@ protocol.registerSchemesAsPrivileged([
       stream: true,
     },
   },
+  {
+    scheme: 'els-media',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+    },
+  },
 ]);
 
 let db: LocalDatabase | null = null;
 let windowManager: WindowManager | null = null;
+let activeAudioService: AudioService | null = null;
 const shortcutManager = new GlobalShortcutManager();
+
+function guessMediaMimeType(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  switch (ext) {
+    case '.mp4':
+    case '.m4v':
+      return 'video/mp4';
+    case '.mov':
+      return 'video/quicktime';
+    case '.webm':
+      return 'video/webm';
+    case '.mkv':
+      return 'video/x-matroska';
+    case '.m4a':
+    case '.aac':
+      return 'audio/mp4';
+    case '.mp3':
+      return 'audio/mpeg';
+    case '.wav':
+      return 'audio/wav';
+    case '.ogg':
+      return 'audio/ogg';
+    case '.flac':
+      return 'audio/flac';
+    default:
+      return 'application/octet-stream';
+  }
+}
+
+function serveFileWithRange(request: Request, filePath: string, contentType: string): Response {
+  if (!fs.existsSync(filePath)) {
+    return new Response('Media file not found', { status: 404 });
+  }
+
+  const stat = fs.statSync(filePath);
+  const rangeHeader = request.headers.get('range');
+
+  if (rangeHeader) {
+    const match = rangeHeader.match(/bytes=(\d*)-(\d*)/);
+    if (match) {
+      const start = match[1] ? Number(match[1]) : 0;
+      const end = match[2] ? Math.min(Number(match[2]), stat.size - 1) : stat.size - 1;
+      if (start > end || start >= stat.size) {
+        return new Response('Requested Range Not Satisfiable', {
+          status: 416,
+          headers: { 'Content-Range': `bytes */${stat.size}` },
+        });
+      }
+      const chunkSize = end - start + 1;
+      const nodeStream = fs.createReadStream(filePath, { start, end });
+      const webStream = Readable.toWeb(nodeStream) as ReadableStream;
+      return new Response(webStream, {
+        status: 206,
+        headers: {
+          'Content-Type': contentType,
+          'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+          'Accept-Ranges': 'bytes',
+          'Content-Length': String(chunkSize),
+        },
+      });
+    }
+  }
+
+  const nodeStream = fs.createReadStream(filePath);
+  const webStream = Readable.toWeb(nodeStream) as ReadableStream;
+  return new Response(webStream, {
+    status: 200,
+    headers: {
+      'Content-Type': contentType,
+      'Accept-Ranges': 'bytes',
+      'Content-Length': String(stat.size),
+    },
+  });
+}
 
 function registerAudioProtocol(audioService: AudioService): void {
   protocol.handle('els-audio', (request) => {
     const url = new URL(request.url);
     const fileName = decodeURIComponent(url.pathname.replace(/^\/+/, ''));
     const filePath = audioService.getCacheFilePath(fileName);
-
-    if (!fs.existsSync(filePath)) {
-      return new Response('Audio file not found', { status: 404 });
-    }
-
-    const stat = fs.statSync(filePath);
     const ext = path.extname(filePath).toLowerCase();
-    const contentType = ext === '.m4a' ? 'audio/mp4' : 'audio/mpeg';
-    const rangeHeader = request.headers.get('range');
+    const contentType =
+      ext === '.wav' ? 'audio/wav' : ext === '.m4a' ? 'audio/mp4' : 'audio/mpeg';
+    return serveFileWithRange(request, filePath, contentType);
+  });
+}
 
-    if (rangeHeader) {
-      const match = rangeHeader.match(/bytes=(\d*)-(\d*)/);
-      if (match) {
-        const start = match[1] ? Number(match[1]) : 0;
-        const end = match[2] ? Math.min(Number(match[2]), stat.size - 1) : stat.size - 1;
-        const chunkSize = end - start + 1;
-        const nodeStream = fs.createReadStream(filePath, { start, end });
-        const webStream = Readable.toWeb(nodeStream) as ReadableStream;
-        return new Response(webStream, {
-          status: 206,
-          headers: {
-            'Content-Type': contentType,
-            'Content-Range': `bytes ${start}-${end}/${stat.size}`,
-            'Accept-Ranges': 'bytes',
-            'Content-Length': String(chunkSize),
-          },
-        });
-      }
+function registerMediaProtocol(mediaService: MediaService): void {
+  protocol.handle('els-media', (request) => {
+    const url = new URL(request.url);
+    const kind = url.hostname; // 'video' | 'audio'
+    const mediaId = decodeURIComponent(url.pathname.replace(/^\/+/, ''));
+    const filePath =
+      kind === 'audio'
+        ? mediaService.resolveAudioFilePath(mediaId)
+        : mediaService.resolveVideoFilePath(mediaId);
+    if (!filePath) {
+      return new Response('Media source not found', { status: 404 });
     }
-
-    const nodeStream = fs.createReadStream(filePath);
-    const webStream = Readable.toWeb(nodeStream) as ReadableStream;
-    return new Response(webStream, {
-      status: 200,
-      headers: {
-        'Content-Type': contentType,
-        'Accept-Ranges': 'bytes',
-        'Content-Length': String(stat.size),
-      },
-    });
+    return serveFileWithRange(request, filePath, guessMediaMimeType(filePath));
   });
 }
 
@@ -106,11 +184,14 @@ async function bootstrap(): Promise<void> {
   const wordbooks = new WordbookRepository(db);
   const scripts = new ScriptRepository(db);
   const settingsRepo = new SettingsRepository(db);
+  const mediaRepo = new MediaRepository(db);
   const initialSettings = settingsRepo.get();
 
-  const resolveEdgeProxyAgent = async (): Promise<import('http').Agent | undefined> => {
+  const resolveProxyAgentForUrl = async (
+    targetUrl: string,
+  ): Promise<import('http').Agent | undefined> => {
     try {
-      const proxyStr = await session.defaultSession.resolveProxy('https://speech.platform.bing.com');
+      const proxyStr = await session.defaultSession.resolveProxy(targetUrl);
       const match = proxyStr.match(/(?:PROXY|HTTPS)\s+([^;\s]+)/i);
       if (match?.[1]) {
         const proxyUrl = match[1].includes('://') ? match[1] : `http://${match[1]}`;
@@ -122,11 +203,33 @@ async function bootstrap(): Promise<void> {
     return undefined;
   };
 
+  const resolveEdgeProxyAgent = (): Promise<import('http').Agent | undefined> =>
+    resolveProxyAgentForUrl('https://speech.platform.bing.com');
+
+  const modelsDir = path.join(userDataDir, 'models');
+  const kokoroProvider = new KokoroTtsProvider(modelsDir, {
+    fetchImpl: (input, init) => net.fetch(input as string, init as RequestInit),
+  });
+
   const audioService = new AudioService(audioCacheDir, {
+    kokoro: kokoroProvider,
     edgeAgentResolver: resolveEdgeProxyAgent,
   });
+  activeAudioService = audioService;
   audioService.updateVoiceSettings(initialSettings.voices);
+  audioService.prewarmKokoroIfInstalled();
   registerAudioProtocol(audioService);
+
+  const mediaService = new MediaService(
+    mediaRepo,
+    settingsRepo,
+    userDataDir,
+    (progress) => {
+      windowManager?.broadcastToAll(IPC_CHANNELS.MEDIA_TASK_PROGRESS, progress);
+    },
+    resolveProxyAgentForUrl,
+  );
+  registerMediaProtocol(mediaService);
 
   const catalogService = new CatalogService(wordbooks, { cacheDir: userDataDir });
 
@@ -146,6 +249,10 @@ async function bootstrap(): Promise<void> {
   );
 
   coordinator = new PlaybackCoordinator(wordbooks, scripts, settingsRepo, audioService, windowManager);
+
+  audioService.onKokoroStatusChange((kokoroStatus) => {
+    windowManager?.broadcastToAll(IPC_CHANNELS.AUDIO_KOKORO_STATUS, kokoroStatus);
+  });
 
   const registerShortcutsFromSettings = (settings: AppSettings): void => {
     shortcutManager.register(settings.shortcuts, {
@@ -229,9 +336,13 @@ async function bootstrap(): Promise<void> {
   ipcMain.handle(IPC_CHANNELS.AUDIO_CANCEL_WARMUP, () => {
     coordinator!.cancelWarmup();
   });
+  ipcMain.handle(IPC_CHANNELS.AUDIO_KOKORO_GET_STATUS, () => audioService.getKokoroStatus());
+  ipcMain.handle(IPC_CHANNELS.AUDIO_KOKORO_PREPARE, () => audioService.prepareKokoroModel());
 
   // --- Wordbooks & Items IPC ---
-  ipcMain.handle(IPC_CHANNELS.WORDBOOK_LIST, () => wordbooks.listCollections());
+  ipcMain.handle(IPC_CHANNELS.WORDBOOK_LIST, (_e, kind?: CollectionKind) =>
+    wordbooks.listCollections(kind),
+  );
   ipcMain.handle(IPC_CHANNELS.WORDBOOK_CREATE, (_e, input: { name: string; description: string }) =>
     wordbooks.createCollection(input),
   );
@@ -336,6 +447,97 @@ async function bootstrap(): Promise<void> {
     await shell.openExternal(DEFAULT_CONTRIBUTE_URL);
   });
 
+  // --- Media / Video Intensive Listening IPC ---
+  ipcMain.handle(IPC_CHANNELS.MEDIA_PICK_FILE, async () => {
+    const res = await dialog.showOpenDialog({
+      title: '选择本地视频或音频文件',
+      properties: ['openFile'],
+      filters: [
+        {
+          name: '视频与音频',
+          extensions: ['mp4', 'mov', 'm4v', 'mkv', 'webm', 'm4a', 'mp3', 'wav', 'aac'],
+        },
+        { name: '所有文件', extensions: ['*'] },
+      ],
+    });
+    return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0];
+  });
+  ipcMain.handle(IPC_CHANNELS.MEDIA_PICK_SUBTITLE, async () => {
+    const res = await dialog.showOpenDialog({
+      title: '选择 SRT 或 VTT 字幕文件',
+      properties: ['openFile'],
+      filters: [
+        { name: '字幕文件', extensions: ['srt', 'vtt'] },
+        { name: '所有文件', extensions: ['*'] },
+      ],
+    });
+    return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0];
+  });
+  ipcMain.handle(IPC_CHANNELS.MEDIA_LIST_SOURCES, () => mediaService.listSources());
+  ipcMain.handle(IPC_CHANNELS.MEDIA_GET_SOURCE, (_e, id: string) => mediaService.getSource(id));
+  ipcMain.handle(IPC_CHANNELS.MEDIA_IMPORT, (_e, req: ImportMediaRequest) =>
+    mediaService.importMedia(req),
+  );
+  ipcMain.handle(IPC_CHANNELS.MEDIA_DELETE, (_e, id: string) => mediaService.deleteMedia(id));
+  ipcMain.handle(IPC_CHANNELS.MEDIA_UPDATE_TITLE, (_e, id: string, title: string) =>
+    mediaService.updateTitle(id, title),
+  );
+  ipcMain.handle(IPC_CHANNELS.MEDIA_IMPORT_SUBTITLE, (_e, req: ImportSubtitleRequest) =>
+    mediaService.importSubtitle(req),
+  );
+  ipcMain.handle(IPC_CHANNELS.MEDIA_EXPORT_SRT, async (_e, mediaSourceId: string) => {
+    const { title, content } = mediaService.buildSrtContent(mediaSourceId);
+    const safeName = title.replace(/[\\/:*?"<>|]/g, '_') || 'subtitles';
+    const res = await dialog.showSaveDialog({
+      title: '导出精听字幕 (.srt)',
+      defaultPath: `${safeName}.srt`,
+      filters: [{ name: 'SRT 字幕', extensions: ['srt'] }],
+    });
+    if (res.canceled || !res.filePath) return { savedPath: null };
+    fs.writeFileSync(res.filePath, content, 'utf8');
+    return { savedPath: res.filePath };
+  });
+  ipcMain.handle(IPC_CHANNELS.MEDIA_LIST_SENTENCES, (_e, mediaSourceId: string, filter?: SessionFilter) =>
+    mediaService.listSentences(mediaSourceId, filter),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.MEDIA_CREATE_SENTENCE,
+    (_e, mediaSourceId: string, payload: Omit<ChunkItemPayload, 'mediaSourceId'>) =>
+      mediaService.createSentence(mediaSourceId, payload),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.MEDIA_UPDATE_SENTENCE,
+    (_e, itemId: string, patch: Partial<ChunkItemPayload>) =>
+      mediaService.updateSentence(itemId, patch),
+  );
+  ipcMain.handle(IPC_CHANNELS.MEDIA_DELETE_SENTENCE, (_e, itemId: string) =>
+    mediaService.deleteSentence(itemId),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.MEDIA_MERGE_SENTENCES,
+    (_e, firstItemId: string, secondItemId: string) =>
+      mediaService.mergeSentences(firstItemId, secondItemId),
+  );
+  ipcMain.handle(IPC_CHANNELS.MEDIA_TRANSCRIBE, (_e, req: TranscribeMediaRequest) =>
+    mediaService.transcribe(req),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.MEDIA_ENHANCE_GEMINI,
+    (_e, mediaSourceId: string, onlyMissing = false) =>
+      mediaService.enhanceWithGemini(mediaSourceId, onlyMissing),
+  );
+  ipcMain.handle(IPC_CHANNELS.MEDIA_TEST_GEMINI, () => mediaService.testGeminiConnection());
+  ipcMain.handle(IPC_CHANNELS.MEDIA_LOOKUP_WORD, (_e, word: string, sentence: string) =>
+    mediaService.lookupWordInContext(word, sentence),
+  );
+  ipcMain.handle(IPC_CHANNELS.MEDIA_GET_WHISPER_STATUS, () => mediaService.getWhisperStatus());
+  ipcMain.handle(IPC_CHANNELS.MEDIA_DOWNLOAD_WHISPER_MODEL, (_e, modelId: WhisperModelId) =>
+    mediaService.downloadWhisperModel(modelId),
+  );
+  ipcMain.handle(IPC_CHANNELS.MEDIA_INSTALL_WHISPER_BREW, () =>
+    mediaService.installWhisperViaBrew(),
+  );
+
   // Show main studio window on launch
   windowManager.showMainWindow();
 }
@@ -365,6 +567,7 @@ if (!gotSingleInstanceLock) {
 
   app.on('before-quit', () => {
     shortcutManager.unregisterAll();
+    void activeAudioService?.dispose();
     windowManager?.destroyAll();
     db?.close();
   });

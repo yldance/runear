@@ -1,16 +1,21 @@
 import type { Agent } from 'http';
 import type { AudioSegment } from '@shared/models/session';
-import type { AudioCacheStats, VoicePreviewRequest, WarmupProgress } from '@shared/ipc/channels';
+import type {
+  AudioCacheStats,
+  KokoroModelStatus,
+  VoicePreviewRequest,
+  WarmupProgress,
+} from '@shared/ipc/channels';
 import {
   DEFAULT_APP_SETTINGS,
-  OPENAI_PODCAST_VOICES,
-  US_PODCAST_VOICES,
+  inferVoiceGender,
   type VoiceSettings,
 } from '@shared/models/settings';
 import type { AudioResolveResult, TtsAudioProvider, TtsSynthesisRequest } from './audio-provider';
 import { AudioCacheStore } from './cache-store';
 import { EdgeTtsProvider } from './edge-tts-provider';
 import { HumanDictAudioProvider } from './human-dict-provider';
+import { KokoroTtsProvider } from './kokoro-provider';
 import { OpenAiTtsProvider } from './openai-tts-provider';
 import { MacOsSayProvider } from './macos-say-provider';
 
@@ -18,19 +23,9 @@ function normalizeRateKey(rate: number | undefined): string {
   return Math.max(0.5, Math.min(2.0, Number((rate ?? 1.0).toFixed(2)))).toFixed(2);
 }
 
-function inferVoiceGender(voiceId: string): 'male' | 'female' {
-  const us = US_PODCAST_VOICES.find((v) => v.id === voiceId);
-  if (us) return us.gender;
-  const oa = OPENAI_PODCAST_VOICES.find((v) => v.id === voiceId);
-  if (oa) return oa.gender;
-  if (/Andrew|Brian|Steffan|Guy|Ryan|Yunxi|Ash|Ballad|Echo|Onyx/i.test(voiceId)) {
-    return 'male';
-  }
-  return 'female';
-}
-
 export class AudioService {
   private readonly cache: AudioCacheStore;
+  private readonly kokoroProvider: KokoroTtsProvider | TtsAudioProvider | null;
   private readonly edgeProvider: TtsAudioProvider;
   private readonly openAiProvider: TtsAudioProvider;
   private readonly humanDictProvider: HumanDictAudioProvider;
@@ -43,6 +38,7 @@ export class AudioService {
   constructor(
     cacheDir: string,
     providers?: {
+      kokoro?: KokoroTtsProvider | TtsAudioProvider | null;
       edge?: TtsAudioProvider;
       edgeAgentResolver?: () => Promise<Agent | undefined>;
       openai?: TtsAudioProvider;
@@ -51,10 +47,52 @@ export class AudioService {
     },
   ) {
     this.cache = new AudioCacheStore(cacheDir);
+    this.kokoroProvider = providers?.kokoro ?? null;
     this.edgeProvider = providers?.edge ?? new EdgeTtsProvider(3500, providers?.edgeAgentResolver);
     this.openAiProvider = providers?.openai ?? new OpenAiTtsProvider(() => this.voiceSettings.openai);
     this.humanDictProvider = providers?.humanDict ?? new HumanDictAudioProvider(3500);
     this.fallbackProvider = providers?.fallback ?? new MacOsSayProvider();
+  }
+
+  getKokoroStatus(): KokoroModelStatus {
+    if (this.kokoroProvider && this.kokoroProvider instanceof KokoroTtsProvider) {
+      return this.kokoroProvider.getStatus();
+    }
+    return {
+      state: 'not_downloaded',
+      progressPct: 0,
+      downloadedBytes: 0,
+      totalBytes: 92_400_000,
+      modelDir: '',
+      mirrorName: '',
+      error: null,
+    };
+  }
+
+  async prepareKokoroModel(): Promise<KokoroModelStatus> {
+    if (this.kokoroProvider && this.kokoroProvider instanceof KokoroTtsProvider) {
+      return this.kokoroProvider.prepareModel();
+    }
+    return this.getKokoroStatus();
+  }
+
+  prewarmKokoroIfInstalled(): void {
+    if (this.kokoroProvider && this.kokoroProvider instanceof KokoroTtsProvider) {
+      this.kokoroProvider.prewarmIfInstalled();
+    }
+  }
+
+  onKokoroStatusChange(listener: (status: KokoroModelStatus) => void): () => void {
+    if (this.kokoroProvider && this.kokoroProvider instanceof KokoroTtsProvider) {
+      return this.kokoroProvider.onStatusChange(listener);
+    }
+    return () => {};
+  }
+
+  async dispose(): Promise<void> {
+    if (this.kokoroProvider && this.kokoroProvider instanceof KokoroTtsProvider) {
+      await this.kokoroProvider.dispose();
+    }
   }
 
   updateVoiceSettings(voices: VoiceSettings): void {
@@ -90,6 +128,19 @@ export class AudioService {
     this.edgeCooldownUntil = 0;
 
     const gender = inferVoiceGender(req.voice);
+    if (req.engine === 'kokoro' && this.kokoroProvider && req.language !== 'zh-CN') {
+      return this.resolveViaKokoro(
+        {
+          text,
+          voice: req.voice,
+          language: req.language,
+          gender,
+          rate: 1.0,
+        },
+        true,
+      );
+    }
+
     if (req.engine === 'openai') {
       return this.resolveViaOpenAi({
         text,
@@ -112,12 +163,13 @@ export class AudioService {
     );
   }
 
-  async resolveTtsSegment(segment: AudioSegment): Promise<AudioResolveResult> {
+  async resolveTtsSegment(segment: AudioSegment, highPriority = true): Promise<AudioResolveResult> {
     if (segment.kind !== 'tts' || !segment.text || !segment.voice || !segment.language) {
       throw new Error(`Invalid TTS segment: ${segment.id}`);
     }
 
     // 1. Optional real human studio dictionary audio for single-word pronunciation
+    // Off by default in v0.5.0 so chosen male/female host stays 100% consistent across words & examples.
     if (
       !this.voiceSettings.preferOffline &&
       this.voiceSettings.preferHumanWordAudio &&
@@ -136,7 +188,36 @@ export class AudioService {
       rate: segment.rate,
     };
 
-    // 2. Optional OpenAI Podcast TTS (if selected and API key provided)
+    // 2. Local offline Kokoro-82M neural engine (default in v0.5.0)
+    if (this.voiceSettings.engine === 'kokoro') {
+      if (segment.language === 'zh-CN') {
+        // Bypass slow/flaky Edge TTS in Kokoro mode: fast direct Chinese (~150ms) -> instant macOS Tingting
+        return this.resolveFastChinese(req);
+      }
+      if (!this.voiceSettings.preferOffline || this.isKokoroReady()) {
+        if (this.kokoroProvider) {
+          try {
+            const kokoroVoice = /^[ab][fm]_/i.test(segment.voice)
+              ? segment.voice
+              : segment.language === 'en-GB'
+                ? req.gender === 'male'
+                  ? 'bm_george'
+                  : 'bf_emma'
+                : this.voiceSettings.kokoroVoice || 'af_heart';
+            return await this.resolveViaKokoro({ ...req, voice: kokoroVoice }, highPriority);
+          } catch (err) {
+            console.warn(
+              '[AudioService] Kokoro local synthesis failed, falling back:',
+              (err as Error).message,
+            );
+          }
+        }
+      }
+      // Graceful fallback if Kokoro model isn't available yet (e.g. offline first launch)
+      return this.resolveOfflineOrFastFallback(req);
+    }
+
+    // 3. Optional OpenAI Podcast TTS (if selected and API key provided)
     if (
       !this.voiceSettings.preferOffline &&
       this.voiceSettings.engine === 'openai' &&
@@ -155,8 +236,112 @@ export class AudioService {
       }
     }
 
-    // 3. Default HD 96kbps Edge Neural TTS -> fast direct natural dict audio -> macOS offline fallback
+    // 4. Edge HD 96kbps Neural TTS -> fast direct natural dict audio -> macOS offline fallback
     return this.resolveViaEdgeWithFallback(req, true);
+  }
+
+  private isKokoroReady(): boolean {
+    if (!this.kokoroProvider) return false;
+    if (this.kokoroProvider instanceof KokoroTtsProvider) {
+      return this.kokoroProvider.isInstalled();
+    }
+    return true;
+  }
+
+  private async resolveViaKokoro(
+    req: TtsSynthesisRequest,
+    highPriority: boolean,
+  ): Promise<AudioResolveResult> {
+    if (!this.kokoroProvider) {
+      throw new Error('Kokoro 本地引擎未初始化');
+    }
+
+    const rateKey = normalizeRateKey(req.rate);
+    const fileName = this.cache.buildFileName(
+      'kokoro',
+      `${req.voice}|${req.language}|${rateKey}`,
+      req.text,
+      this.kokoroProvider.extension,
+    );
+    const filePath = this.cache.getFilePath(fileName);
+
+    if (this.cache.has(fileName)) {
+      return {
+        filePath,
+        fileName,
+        mimeType: this.kokoroProvider.mimeType,
+        source: 'cache',
+        nativeRateApplied: true,
+      };
+    }
+
+    const dedupeKey = `kokoro:${req.voice}:${req.language}:${rateKey}:${req.text}`;
+    const existing = this.inflight.get(dedupeKey);
+    if (existing) return existing;
+
+    const task = (async (): Promise<AudioResolveResult> => {
+      if (this.kokoroProvider instanceof KokoroTtsProvider) {
+        await this.kokoroProvider.synthesizeToFile(req, filePath, highPriority);
+      } else {
+        await this.kokoroProvider!.synthesizeToFile(req, filePath);
+      }
+      return {
+        filePath,
+        fileName,
+        mimeType: this.kokoroProvider!.mimeType,
+        source: 'kokoro-local',
+        nativeRateApplied: true,
+      };
+    })().finally(() => {
+      this.inflight.delete(dedupeKey);
+    });
+
+    this.inflight.set(dedupeKey, task);
+    return task;
+  }
+
+  private async resolveFastChinese(req: TtsSynthesisRequest): Promise<AudioResolveResult> {
+    if (!this.voiceSettings.preferOffline) {
+      const fastZh = await this.tryResolveHumanAudio(req.text, 'zh-CN');
+      if (fastZh) return fastZh;
+    }
+    return this.resolveMacOsOffline(req);
+  }
+
+  private async resolveOfflineOrFastFallback(req: TtsSynthesisRequest): Promise<AudioResolveResult> {
+    if (!this.voiceSettings.preferOffline) {
+      const fastDict = await this.tryResolveHumanAudio(req.text, req.language);
+      if (fastDict) return fastDict;
+    }
+    return this.resolveMacOsOffline(req);
+  }
+
+  private async resolveMacOsOffline(req: TtsSynthesisRequest): Promise<AudioResolveResult> {
+    const genderKey = req.gender ?? inferVoiceGender(req.voice);
+    const offlineFileName = this.cache.buildFileName(
+      this.fallbackProvider.id,
+      `${req.language}|${genderKey}`,
+      req.text,
+      this.fallbackProvider.extension,
+    );
+    const offlinePath = this.cache.getFilePath(offlineFileName);
+    if (this.cache.has(offlineFileName)) {
+      return {
+        filePath: offlinePath,
+        fileName: offlineFileName,
+        mimeType: this.fallbackProvider.mimeType,
+        source: 'cache',
+        nativeRateApplied: false,
+      };
+    }
+    await this.fallbackProvider.synthesizeToFile(req, offlinePath);
+    return {
+      filePath: offlinePath,
+      fileName: offlineFileName,
+      mimeType: this.fallbackProvider.mimeType,
+      source: 'macos-say',
+      nativeRateApplied: false,
+    };
   }
 
   private async tryResolveHumanAudio(
@@ -383,19 +568,22 @@ export class AudioService {
     const ttsSegments = segments.filter((s) => s.kind === 'tts');
     if (ttsSegments.length === 0) return;
 
+    // For local Kokoro ONNX, run 1 background prefetch worker so CPU stays cool and playback stays instant
+    const effectiveConcurrency = this.voiceSettings.engine === 'kokoro' ? 1 : concurrency;
+
     let cursor = 0;
     const worker = async (): Promise<void> => {
       while (cursor < ttsSegments.length && shouldContinue()) {
         const seg = ttsSegments[cursor++];
         try {
-          await this.resolveTtsSegment(seg);
+          await this.resolveTtsSegment(seg, false);
         } catch {
           // Non-fatal prefetch error
         }
       }
     };
 
-    const workerCount = Math.min(concurrency, ttsSegments.length);
+    const workerCount = Math.min(effectiveConcurrency, ttsSegments.length);
     for (let i = 0; i < workerCount; i++) {
       void worker();
     }
@@ -403,7 +591,7 @@ export class AudioService {
 
   /**
    * Concurrent, segment-granular warmup so progress ticks smoothly within 200ms
-   * and a 30-word group finishes in seconds instead of blocking serially.
+   * and a 30-word group finishes quickly without blocking active playback.
    */
   async warmupGroupItems(
     items: Array<{ term: string; segments: AudioSegment[] }>,
@@ -445,6 +633,9 @@ export class AudioService {
 
     onProgress({ ...progress });
 
+    // 2 workers in Kokoro mode allows Chinese segments to fetch in parallel while Kokoro runs in worker thread
+    const effectiveConcurrency = this.voiceSettings.engine === 'kokoro' ? 2 : concurrency;
+
     let cursor = 0;
     const worker = async (): Promise<void> => {
       while (cursor < flatTasks.length) {
@@ -453,7 +644,7 @@ export class AudioService {
         progress.currentTerm = task.term;
 
         try {
-          const res = await this.resolveTtsSegment(task.seg);
+          const res = await this.resolveTtsSegment(task.seg, false);
           if (res.source === 'cache') progress.cachedHits += 1;
           else if (res.source === 'macos-say') progress.fallbackCount += 1;
           else progress.synthesizedCount += 1;
@@ -470,7 +661,7 @@ export class AudioService {
       }
     };
 
-    const workerCount = Math.min(concurrency, Math.max(1, flatTasks.length));
+    const workerCount = Math.min(effectiveConcurrency, Math.max(1, flatTasks.length));
     await Promise.all(Array.from({ length: workerCount }, () => worker()));
 
     progress.cancelled = isCancelled();

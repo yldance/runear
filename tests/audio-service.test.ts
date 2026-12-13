@@ -77,6 +77,10 @@ describe('AudioService', () => {
     };
 
     const service = new AudioService(createTempCacheDir(), { edge, fallback });
+    service.updateVoiceSettings({
+      ...DEFAULT_APP_SETTINGS.voices,
+      engine: 'edge',
+    });
 
     const first = await service.resolveTtsSegment(sampleSentenceSegment);
     expect(first.source).toBe('edge-tts');
@@ -120,6 +124,7 @@ describe('AudioService', () => {
     const service = new AudioService(createTempCacheDir(), { edge, humanDict });
     service.updateVoiceSettings({
       ...DEFAULT_APP_SETTINGS.voices,
+      engine: 'edge',
       preferHumanWordAudio: true,
     });
 
@@ -215,6 +220,10 @@ describe('AudioService', () => {
     };
 
     const service = new AudioService(createTempCacheDir(), { edge });
+    service.updateVoiceSettings({
+      ...DEFAULT_APP_SETTINGS.voices,
+      engine: 'edge',
+    });
     const events: number[] = [];
 
     const batch = [
@@ -242,5 +251,86 @@ describe('AudioService', () => {
     expect(secondPass.cachedHits).toBe(2);
     expect(secondPass.synthesizedCount).toBe(0);
     expect(edgeSynth).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses local Kokoro-82M by default for both words and examples with consistent male voice, bypassing Edge for Chinese', async () => {
+    const kokoroSynth = vi.fn(async (_req, outPath: string) => {
+      fs.writeFileSync(outPath, Buffer.alloc(1024, 4));
+    });
+    const edgeSynth = vi.fn(async () => {
+      throw new Error('Edge should not be called in Kokoro mode');
+    });
+    const zhFetch = vi.fn(async (_text, outPath: string) => {
+      fs.writeFileSync(outPath, Buffer.alloc(1024, 6));
+    });
+
+    const kokoro: TtsAudioProvider = {
+      id: 'kokoro-local',
+      extension: '.wav',
+      mimeType: 'audio/wav',
+      synthesizeToFile: kokoroSynth,
+    };
+    const edge: TtsAudioProvider = {
+      id: 'edge-tts',
+      extension: '.mp3',
+      mimeType: 'audio/mpeg',
+      synthesizeToFile: edgeSynth,
+    };
+    const humanDict = {
+      id: 'human-dict',
+      extension: '.mp3',
+      mimeType: 'audio/mpeg',
+      fetchWordAudio: vi.fn(async () => {
+        throw new Error('Human word audio should be off by default');
+      }),
+      fetchChineseAudio: zhFetch,
+    } as unknown as HumanDictAudioProvider;
+
+    const service = new AudioService(createTempCacheDir(), { kokoro, edge, humanDict });
+    service.updateVoiceSettings({
+      ...DEFAULT_APP_SETTINGS.voices,
+      engine: 'kokoro',
+      kokoroVoice: 'am_michael',
+    });
+
+    // Single word uses selected male Kokoro voice (not female Youdao word audio)
+    const wordRes = await service.resolveTtsSegment({
+      ...sampleWordSegment,
+      voice: 'am_michael',
+    });
+    expect(wordRes.source).toBe('kokoro-local');
+    expect(wordRes.mimeType).toBe('audio/wav');
+    expect(wordRes.nativeRateApplied).toBe(true);
+    expect(kokoroSynth).toHaveBeenCalledWith(
+      expect.objectContaining({ voice: 'am_michael', gender: 'male', text: 'resilient' }),
+      expect.stringMatching(/\.wav$/),
+    );
+
+    // Second play hits local WAV cache
+    const cachedWord = await service.resolveTtsSegment({
+      ...sampleWordSegment,
+      voice: 'am_michael',
+    });
+    expect(cachedWord.source).toBe('cache');
+    expect(kokoroSynth).toHaveBeenCalledTimes(1);
+
+    // Chinese meaning uses fast direct Chinese audio, never touching slow Edge TTS
+    const zhRes = await service.resolveTtsSegment({
+      id: 'seg-zh-1',
+      kind: 'tts',
+      stepId: 's2',
+      stepKind: 'meaning_zh',
+      stepLabel: '中文释义',
+      displayText: '有韧性的',
+      text: '有韧性的',
+      language: 'zh-CN',
+      voice: 'zh-CN-XiaoxiaoNeural',
+      rate: 1.0,
+      repeatIndex: 1,
+      repeatTotal: 1,
+    });
+    expect(zhRes.source).toBe('human-dict');
+    expect(zhFetch).toHaveBeenCalledTimes(1);
+    expect(edgeSynth).toHaveBeenCalledTimes(0);
   });
 });

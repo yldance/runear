@@ -23,6 +23,10 @@ export const MiniSettingsPopover: React.FC<MiniSettingsPopoverProps> = ({
   opacity,
   onOpacityChange,
 }) => {
+  const activeItemType = snapshot.currentItem?.itemType ?? 'word';
+  const compatibleScripts = scripts.filter((s) => s.itemType === activeItemType);
+  const displayScripts = compatibleScripts.length > 0 ? compatibleScripts : scripts;
+
   return (
     <div className="px-3.5 py-2.5 border-t border-white/10 bg-[#0b0e16]/95 space-y-2.5 text-xs">
       {/* Group Switcher (when in grouped sequential mode) */}
@@ -58,7 +62,7 @@ export const MiniSettingsPopover: React.FC<MiniSettingsPopoverProps> = ({
           onChange={(e) => void window.elsApi.playback.switchScript(e.target.value)}
           className="w-full rounded-lg bg-white/6 border border-white/10 px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-indigo-400"
         >
-          {scripts.map((s) => (
+          {displayScripts.map((s) => (
             <option key={s.id} value={s.id} className="bg-slate-900 text-slate-100">
               {s.name}
             </option>

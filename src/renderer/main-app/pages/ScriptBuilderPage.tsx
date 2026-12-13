@@ -12,11 +12,13 @@ import {
   Volume2,
 } from 'lucide-react';
 import {
+  ALL_STEP_META,
   createDefaultStep,
-  WORD_STEP_META,
+  type ChunkStepKind,
   type EnglishAccent,
   type PlaybackScript,
   type PlaybackStep,
+  type PlaybackStepKind,
   type WordStepKind,
 } from '@shared/models/playback-script';
 import type { WordItemPayload } from '@shared/models/study-item';
@@ -57,13 +59,15 @@ const PREVIEW_SAMPLES: WordItemPayload[] = [
 ];
 
 function estimateScriptSeconds(steps: PlaybackStep[]): number {
-  const baseSec: Record<WordStepKind, number> = {
+  const baseSec: Record<PlaybackStepKind, number> = {
     word_en: 0.9,
     spelling: 2.6,
     meaning_zh: 1.5,
     meaning_en: 2.8,
     example_en: 3.2,
     example_zh: 2.4,
+    chunk_audio: 3.5,
+    chunk_zh: 2.4,
     pause: 0,
   };
   let total = 0;
@@ -84,7 +88,7 @@ interface ScriptBuilderPageProps {
   snapshot: PlaybackSnapshot | null;
 }
 
-const STEP_PALETTE: WordStepKind[] = [
+const WORD_STEP_PALETTE: WordStepKind[] = [
   'word_en',
   'spelling',
   'meaning_zh',
@@ -93,6 +97,8 @@ const STEP_PALETTE: WordStepKind[] = [
   'example_zh',
   'pause',
 ];
+
+const CHUNK_STEP_PALETTE: ChunkStepKind[] = ['chunk_audio', 'chunk_zh', 'pause'];
 
 export const ScriptBuilderPage: React.FC<ScriptBuilderPageProps> = ({ snapshot }) => {
   const [scripts, setScripts] = useState<PlaybackScript[]>([]);
@@ -152,7 +158,7 @@ export const ScriptBuilderPage: React.FC<ScriptBuilderPageProps> = ({ snapshot }
     setDirty(true);
   };
 
-  const addStep = (kind: WordStepKind): void => {
+  const addStep = (kind: PlaybackStepKind): void => {
     const id = `step-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     setDraftSteps((prev) => [...prev, createDefaultStep(kind, id)]);
     setDirty(true);
@@ -375,14 +381,14 @@ export const ScriptBuilderPage: React.FC<ScriptBuilderPageProps> = ({ snapshot }
                 </div>
               </div>
               <div className="flex flex-wrap gap-1.5">
-                {STEP_PALETTE.map((kind) => (
+                {(selectedScript?.itemType === 'chunk' ? CHUNK_STEP_PALETTE : WORD_STEP_PALETTE).map((kind) => (
                   <button
                     key={kind}
                     onClick={() => addStep(kind)}
                     className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-indigo-500/20 border border-white/10 hover:border-indigo-400/35 text-xs text-slate-200 transition"
                   >
                     <Plus className="w-3 h-3 text-indigo-300" />
-                    {WORD_STEP_META[kind].label}
+                    {ALL_STEP_META[kind].label}
                   </button>
                 ))}
               </div>
@@ -397,7 +403,7 @@ export const ScriptBuilderPage: React.FC<ScriptBuilderPageProps> = ({ snapshot }
               )}
 
               {draftSteps.map((step, index) => {
-                const meta = WORD_STEP_META[step.kind];
+                const meta = ALL_STEP_META[step.kind];
                 return (
                   <div
                     key={step.id}

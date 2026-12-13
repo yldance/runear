@@ -1,4 +1,7 @@
 import type {
+  ChunkItemPayload,
+  ChunkStudyItem,
+  CollectionKind,
   CollectionWithStats,
   MasteryStatus,
   StudyCollection,
@@ -17,6 +20,16 @@ import type {
 } from '../models/session';
 import type { AppSettings, FloatingMode, TtsEngineKind } from '../models/settings';
 import type { CatalogFetchResult, InstallPackResult } from '../models/catalog';
+import type {
+  ImportMediaRequest,
+  ImportSubtitleRequest,
+  MediaSource,
+  MediaTaskProgress,
+  TranscribeMediaRequest,
+  WhisperModelId,
+  WhisperRuntimeStatus,
+  WordContextLookupResult,
+} from '../models/media';
 
 export const IPC_CHANNELS = {
   // Playback
@@ -54,6 +67,9 @@ export const IPC_CHANNELS = {
   AUDIO_WARMUP_GROUP: 'audio:warmup-group',
   AUDIO_CANCEL_WARMUP: 'audio:cancel-warmup',
   AUDIO_WARMUP_PROGRESS: 'audio:warmup-progress',
+  AUDIO_KOKORO_GET_STATUS: 'audio:kokoro-get-status',
+  AUDIO_KOKORO_PREPARE: 'audio:kokoro-prepare',
+  AUDIO_KOKORO_STATUS: 'audio:kokoro-status',
 
   // Wordbooks & Study Items
   WORDBOOK_LIST: 'wordbook:list',
@@ -92,6 +108,30 @@ export const IPC_CHANNELS = {
   CATALOG_FETCH: 'catalog:fetch',
   CATALOG_INSTALL_PACK: 'catalog:install-pack',
   CATALOG_OPEN_REPO: 'catalog:open-repo',
+
+  // Media / Video Intensive Listening (P1)
+  MEDIA_PICK_FILE: 'media:pick-file',
+  MEDIA_PICK_SUBTITLE: 'media:pick-subtitle',
+  MEDIA_LIST_SOURCES: 'media:list-sources',
+  MEDIA_GET_SOURCE: 'media:get-source',
+  MEDIA_IMPORT: 'media:import',
+  MEDIA_DELETE: 'media:delete',
+  MEDIA_UPDATE_TITLE: 'media:update-title',
+  MEDIA_IMPORT_SUBTITLE: 'media:import-subtitle',
+  MEDIA_EXPORT_SRT: 'media:export-srt',
+  MEDIA_LIST_SENTENCES: 'media:list-sentences',
+  MEDIA_CREATE_SENTENCE: 'media:create-sentence',
+  MEDIA_UPDATE_SENTENCE: 'media:update-sentence',
+  MEDIA_DELETE_SENTENCE: 'media:delete-sentence',
+  MEDIA_MERGE_SENTENCES: 'media:merge-sentences',
+  MEDIA_TRANSCRIBE: 'media:transcribe',
+  MEDIA_ENHANCE_GEMINI: 'media:enhance-gemini',
+  MEDIA_TEST_GEMINI: 'media:test-gemini',
+  MEDIA_LOOKUP_WORD: 'media:lookup-word',
+  MEDIA_GET_WHISPER_STATUS: 'media:get-whisper-status',
+  MEDIA_DOWNLOAD_WHISPER_MODEL: 'media:download-whisper-model',
+  MEDIA_INSTALL_WHISPER_BREW: 'media:install-whisper-brew',
+  MEDIA_TASK_PROGRESS: 'media:task-progress',
 } as const;
 
 export interface ImportWordsResult {
@@ -123,6 +163,16 @@ export interface WarmupProgress {
   fallbackCount: number;
   done: boolean;
   cancelled: boolean;
+}
+
+export interface KokoroModelStatus {
+  state: 'not_downloaded' | 'downloading' | 'initializing' | 'ready' | 'error';
+  progressPct: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  modelDir: string;
+  mirrorName: string;
+  error: string | null;
 }
 
 export interface AudioCacheStats {
@@ -167,9 +217,12 @@ export interface ElsApi {
     warmupGroup: (config: ListeningSessionConfig) => Promise<WarmupProgress>;
     cancelWarmup: () => Promise<void>;
     onWarmupProgress: (cb: (progress: WarmupProgress) => void) => () => void;
+    getKokoroStatus: () => Promise<KokoroModelStatus>;
+    prepareKokoro: () => Promise<KokoroModelStatus>;
+    onKokoroStatus: (cb: (status: KokoroModelStatus) => void) => () => void;
   };
   wordbooks: {
-    list: () => Promise<CollectionWithStats[]>;
+    list: (kind?: CollectionKind) => Promise<CollectionWithStats[]>;
     create: (input: { name: string; description: string }) => Promise<StudyCollection>;
     update: (id: string, patch: { name?: string; description?: string }) => Promise<StudyCollection>;
     delete: (id: string) => Promise<void>;
@@ -207,5 +260,29 @@ export interface ElsApi {
     fetch: (forceRefresh?: boolean) => Promise<CatalogFetchResult>;
     installPack: (packId: string) => Promise<InstallPackResult>;
     openContributeRepo: () => Promise<void>;
+  };
+  media: {
+    pickMediaFile: () => Promise<string | null>;
+    pickSubtitleFile: () => Promise<string | null>;
+    listSources: () => Promise<MediaSource[]>;
+    getSource: (id: string) => Promise<MediaSource | null>;
+    importMedia: (req: ImportMediaRequest) => Promise<MediaSource>;
+    deleteMedia: (id: string) => Promise<void>;
+    updateTitle: (id: string, title: string) => Promise<MediaSource>;
+    importSubtitle: (req: ImportSubtitleRequest) => Promise<{ source: MediaSource; sentenceCount: number }>;
+    exportSrt: (mediaSourceId: string) => Promise<{ savedPath: string | null }>;
+    listSentences: (mediaSourceId: string, filter?: SessionFilter) => Promise<ChunkStudyItem[]>;
+    createSentence: (mediaSourceId: string, payload: Omit<ChunkItemPayload, 'mediaSourceId'>) => Promise<ChunkStudyItem>;
+    updateSentence: (itemId: string, patch: Partial<ChunkItemPayload>) => Promise<ChunkStudyItem>;
+    deleteSentence: (itemId: string) => Promise<void>;
+    mergeSentences: (firstItemId: string, secondItemId: string) => Promise<ChunkStudyItem>;
+    transcribe: (req: TranscribeMediaRequest) => Promise<{ source: MediaSource; sentenceCount: number }>;
+    enhanceWithGemini: (mediaSourceId: string, onlyMissing?: boolean) => Promise<{ updatedCount: number; totalCount: number }>;
+    testGeminiConnection: () => Promise<{ ok: boolean; message: string }>;
+    lookupWordInContext: (word: string, sentence: string) => Promise<WordContextLookupResult>;
+    getWhisperStatus: () => Promise<WhisperRuntimeStatus>;
+    downloadWhisperModel: (modelId: WhisperModelId) => Promise<WhisperRuntimeStatus>;
+    installWhisperViaBrew: () => Promise<WhisperRuntimeStatus>;
+    onTaskProgress: (cb: (progress: MediaTaskProgress) => void) => () => void;
   };
 }

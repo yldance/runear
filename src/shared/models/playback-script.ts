@@ -9,11 +9,15 @@ export type WordStepKind =
   | 'example_zh'
   | 'pause';
 
+export type ChunkStepKind = 'chunk_audio' | 'chunk_zh' | 'pause';
+
+export type PlaybackStepKind = WordStepKind | ChunkStepKind;
+
 export type EnglishAccent = 'en-US' | 'en-GB';
 
 export interface PlaybackStep {
   id: string;
-  kind: WordStepKind;
+  kind: PlaybackStepKind;
   enabled: boolean;
   repeat: number; // 1..5
   rate: number; // 0.6..1.5
@@ -34,7 +38,7 @@ export interface PlaybackScript {
 }
 
 export interface StepKindMeta {
-  kind: WordStepKind;
+  kind: PlaybackStepKind;
   label: string;
   shortLabel: string;
   description: string;
@@ -111,8 +115,45 @@ export const WORD_STEP_META: Record<WordStepKind, StepKindMeta> = {
   },
 };
 
-export function createDefaultStep(kind: WordStepKind, id: string): PlaybackStep {
-  const meta = WORD_STEP_META[kind];
+export const CHUNK_STEP_META: Record<ChunkStepKind, StepKindMeta> = {
+  chunk_audio: {
+    kind: 'chunk_audio',
+    label: '视频原声切片',
+    shortLabel: '原声',
+    description: '播放视频/音频当前句子的真实原声片段（支持 0.65x~1.25x 无变调变速）',
+    supportsAccent: false,
+    isPause: false,
+    defaultPauseAfterMs: 500,
+  },
+  chunk_zh: {
+    kind: 'chunk_zh',
+    label: '中文翻译朗读',
+    shortLabel: '中译',
+    description: '朗读当前句子的中文翻译（若已生成或填写中文翻译）',
+    supportsAccent: false,
+    isPause: false,
+    defaultPauseAfterMs: 550,
+  },
+  pause: {
+    kind: 'pause',
+    label: '静音留白',
+    shortLabel: '跟读',
+    description: '留白静音，方便跟读模仿或回忆句意',
+    supportsAccent: false,
+    isPause: true,
+    defaultPauseAfterMs: 0,
+    defaultDurationMs: 1800,
+  },
+};
+
+export const ALL_STEP_META: Record<PlaybackStepKind, StepKindMeta> = {
+  ...WORD_STEP_META,
+  ...CHUNK_STEP_META,
+  pause: WORD_STEP_META.pause,
+};
+
+export function createDefaultStep(kind: PlaybackStepKind, id: string): PlaybackStep {
+  const meta = ALL_STEP_META[kind];
   return {
     id,
     kind,
