@@ -10,90 +10,98 @@ function toProsodyRate(rate: number | undefined): string | undefined {
   return pct > 0 ? `+${pct}%` : `${pct}%`;
 }
 
+interface VoiceSlot {
+  client: MsEdgeTTS | null;
+  idleTimer: NodeJS.Timeout | null;
+  queue: Promise<unknown>;
+}
+
 /**
- * Reuses a persistent WebSocket connection to Microsoft Edge Neural TTS
- * so voice switches and consecutive words skip the 2–5s TLS/WS handshake overhead.
+ * Maintains isolated per-voice persistent WebSockets to Microsoft Edge Neural TTS
+ * with a snappy 3.5s connection deadline so en-US and zh-CN never block each other
+ * and unreachable networks fail fast instead of freezing the UI.
  */
 export class EdgeTtsProvider implements TtsAudioProvider {
   readonly id = 'edge-tts' as const;
   readonly extension = '.mp3' as const;
   readonly mimeType = 'audio/mpeg';
 
-  private sharedClient: MsEdgeTTS | null = null;
-  private activeVoice: string | null = null;
-  private idleTimer: NodeJS.Timeout | null = null;
-  private serialQueue: Promise<unknown> = Promise.resolve();
+  private readonly slots = new Map<string, VoiceSlot>();
 
   constructor(
-    private readonly timeoutMs = 6000,
+    private readonly timeoutMs = 3500,
     private readonly agentResolver?: () => Promise<Agent | undefined>,
   ) {}
 
   async synthesizeToFile(request: TtsSynthesisRequest, outputFilePath: string): Promise<void> {
-    // Serialize over the shared persistent WebSocket to avoid concurrent metadata races
-    const run = this.serialQueue.then(() => this.synthesizeSerialized(request, outputFilePath));
-    this.serialQueue = run.catch(() => {});
+    const slot = this.getOrCreateSlot(request.voice);
+    const run = slot.queue.then(() => this.synthesizeInSlot(slot, request, outputFilePath));
+    slot.queue = run.catch(() => {});
     return run;
   }
 
-  private resetIdleTimer(): void {
-    if (this.idleTimer) clearTimeout(this.idleTimer);
-    this.idleTimer = setTimeout(() => {
-      this.dropClient();
-    }, 90_000);
+  private getOrCreateSlot(voice: string): VoiceSlot {
+    let slot = this.slots.get(voice);
+    if (!slot) {
+      slot = { client: null, idleTimer: null, queue: Promise.resolve() };
+      this.slots.set(voice, slot);
+    }
+    return slot;
   }
 
-  private dropClient(): void {
-    if (this.idleTimer) {
-      clearTimeout(this.idleTimer);
-      this.idleTimer = null;
+  private resetIdleTimer(slot: VoiceSlot): void {
+    if (slot.idleTimer) clearTimeout(slot.idleTimer);
+    slot.idleTimer = setTimeout(() => {
+      this.dropSlotClient(slot);
+    }, 60_000);
+  }
+
+  private dropSlotClient(slot: VoiceSlot): void {
+    if (slot.idleTimer) {
+      clearTimeout(slot.idleTimer);
+      slot.idleTimer = null;
     }
-    if (this.sharedClient) {
+    if (slot.client) {
       try {
-        this.sharedClient.close();
+        slot.client.close();
       } catch {
         // Ignore close errors
       }
-      this.sharedClient = null;
-      this.activeVoice = null;
+      slot.client = null;
     }
   }
 
-  private async ensureClient(voice: string): Promise<MsEdgeTTS> {
-    if (!this.sharedClient) {
+  private async ensureSlotClient(slot: VoiceSlot, voice: string): Promise<MsEdgeTTS> {
+    if (!slot.client) {
       const agent = this.agentResolver ? await this.agentResolver() : undefined;
-      this.sharedClient = new MsEdgeTTS({
+      const client = new MsEdgeTTS({
         agent,
         connectionTimeoutMs: this.timeoutMs,
-        synthesisTimeoutMs: this.timeoutMs,
+        synthesisTimeoutMs: this.timeoutMs + 1500,
       });
-      this.activeVoice = null;
+      await client.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3);
+      slot.client = client;
     }
-
-    if (this.activeVoice !== voice) {
-      await this.sharedClient.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3);
-      this.activeVoice = voice;
-    }
-    return this.sharedClient;
+    return slot.client;
   }
 
-  private async synthesizeSerialized(
+  private async synthesizeInSlot(
+    slot: VoiceSlot,
     request: TtsSynthesisRequest,
     outputFilePath: string,
   ): Promise<void> {
-    const tmpPath = `${outputFilePath}.${Date.now()}.tmp`;
-
-    // If the shared socket was already open and dropped unexpectedly, retry once with a fresh socket
-    const hadExistingClient = this.sharedClient !== null;
+    const tmpPath = `${outputFilePath}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
+    const hadExistingClient = slot.client !== null;
 
     try {
-      await this.performSynthesis(request, tmpPath, outputFilePath);
-      this.resetIdleTimer();
+      await this.performSynthesis(slot, request, tmpPath, outputFilePath);
+      this.resetIdleTimer(slot);
     } catch (err) {
-      this.dropClient();
+      this.dropSlotClient(slot);
       if (hadExistingClient) {
-        await this.performSynthesis(request, tmpPath, outputFilePath);
-        this.resetIdleTimer();
+        // Only retry once if an already-open socket dropped unexpectedly
+        await this.performSynthesis(slot, request, tmpPath, outputFilePath);
+        this.resetIdleTimer(slot);
         return;
       }
       throw err;
@@ -109,11 +117,12 @@ export class EdgeTtsProvider implements TtsAudioProvider {
   }
 
   private async performSynthesis(
+    slot: VoiceSlot,
     request: TtsSynthesisRequest,
     tmpPath: string,
     outputFilePath: string,
   ): Promise<void> {
-    const tts = await this.ensureClient(request.voice);
+    const tts = await this.ensureSlotClient(slot, request.voice);
     const prosodyRate = toProsodyRate(request.rate);
     const { audioStream } = tts.toStream(
       request.text,
@@ -125,7 +134,7 @@ export class EdgeTtsProvider implements TtsAudioProvider {
       const timer = setTimeout(() => {
         audioStream.destroy();
         reject(new Error(`Edge TTS timed out after ${this.timeoutMs}ms`));
-      }, this.timeoutMs + 800);
+      }, this.timeoutMs + 1500);
 
       audioStream.on('data', (chunk: Buffer) => {
         chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));

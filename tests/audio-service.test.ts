@@ -156,8 +156,21 @@ describe('AudioService', () => {
       }),
     };
 
+    const failingHumanDict = {
+      id: 'human-dict',
+      extension: '.mp3',
+      mimeType: 'audio/mpeg',
+      fetchWordAudio: vi.fn(async () => {
+        throw new Error('Offline');
+      }),
+      fetchChineseAudio: vi.fn(async () => {
+        throw new Error('Offline');
+      }),
+    } as unknown as HumanDictAudioProvider;
+
     const service = new AudioService(createTempCacheDir(), {
       edge: failingEdge,
+      humanDict: failingHumanDict,
       openai: {
         id: 'openai-tts',
         extension: '.mp3',

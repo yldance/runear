@@ -51,9 +51,9 @@ export class AudioService {
     },
   ) {
     this.cache = new AudioCacheStore(cacheDir);
-    this.edgeProvider = providers?.edge ?? new EdgeTtsProvider(6000, providers?.edgeAgentResolver);
+    this.edgeProvider = providers?.edge ?? new EdgeTtsProvider(3500, providers?.edgeAgentResolver);
     this.openAiProvider = providers?.openai ?? new OpenAiTtsProvider(() => this.voiceSettings.openai);
-    this.humanDictProvider = providers?.humanDict ?? new HumanDictAudioProvider(4500);
+    this.humanDictProvider = providers?.humanDict ?? new HumanDictAudioProvider(3500);
     this.fallbackProvider = providers?.fallback ?? new MacOsSayProvider();
   }
 
@@ -100,13 +100,16 @@ export class AudioService {
       });
     }
 
-    return this.resolveViaEdgeWithFallback({
-      text,
-      voice: req.voice,
-      language: req.language,
-      gender,
-      rate: 1.0,
-    });
+    return this.resolveViaEdgeWithFallback(
+      {
+        text,
+        voice: req.voice,
+        language: req.language,
+        gender,
+        rate: 1.0,
+      },
+      false, // Manual voice audition should not silently swap to Youdao neutral voice
+    );
   }
 
   async resolveTtsSegment(segment: AudioSegment): Promise<AudioResolveResult> {
@@ -121,7 +124,7 @@ export class AudioService {
       segment.stepKind === 'word_en' &&
       (segment.language === 'en-US' || segment.language === 'en-GB')
     ) {
-      const humanResult = await this.tryResolveHumanWord(segment.text, segment.language);
+      const humanResult = await this.tryResolveHumanAudio(segment.text, segment.language);
       if (humanResult) return humanResult;
     }
 
@@ -152,18 +155,22 @@ export class AudioService {
       }
     }
 
-    // 3. Default HD 96kbps Edge Neural TTS with native prosody rate + macOS offline fallback
-    return this.resolveViaEdgeWithFallback(req);
+    // 3. Default HD 96kbps Edge Neural TTS -> fast direct natural dict audio -> macOS offline fallback
+    return this.resolveViaEdgeWithFallback(req, true);
   }
 
-  private async tryResolveHumanWord(
-    term: string,
-    accent: 'en-US' | 'en-GB',
+  private async tryResolveHumanAudio(
+    text: string,
+    language: 'en-US' | 'en-GB' | 'zh-CN',
   ): Promise<AudioResolveResult | null> {
+    const normalized = text.trim();
+    if (!normalized) return null;
+
+    const cacheKeyText = language === 'zh-CN' ? normalized : normalized.toLowerCase();
     const fileName = this.cache.buildFileName(
       this.humanDictProvider.id,
-      accent,
-      term.toLowerCase(),
+      language,
+      cacheKeyText,
       this.humanDictProvider.extension,
     );
     const filePath = this.cache.getFilePath(fileName);
@@ -178,7 +185,7 @@ export class AudioService {
       };
     }
 
-    const dedupeKey = `human:${accent}:${term.toLowerCase()}`;
+    const dedupeKey = `human:${language}:${cacheKeyText}`;
     const existing = this.inflight.get(dedupeKey);
     if (existing) {
       try {
@@ -189,7 +196,11 @@ export class AudioService {
     }
 
     const task = (async (): Promise<AudioResolveResult> => {
-      await this.humanDictProvider.fetchWordAudio(term, accent, filePath);
+      if (language === 'zh-CN') {
+        await this.humanDictProvider.fetchChineseAudio(normalized, filePath);
+      } else {
+        await this.humanDictProvider.fetchWordAudio(normalized, language, filePath);
+      }
       return {
         filePath,
         fileName,
@@ -251,9 +262,11 @@ export class AudioService {
     return task;
   }
 
-  private async resolveViaEdgeWithFallback(req: TtsSynthesisRequest): Promise<AudioResolveResult> {
+  private async resolveViaEdgeWithFallback(
+    req: TtsSynthesisRequest,
+    allowFastDictFallback: boolean,
+  ): Promise<AudioResolveResult> {
     const rateKey = normalizeRateKey(req.rate);
-    // Prefix "edge96" ensures upgraded 96kbps + native-prosody audio is cleanly separated from legacy 48kbps cache
     const edgeFileName = this.cache.buildFileName(
       'edge96',
       `${req.voice}|${rateKey}`,
@@ -292,17 +305,23 @@ export class AudioService {
     const existingPromise = this.inflight.get(dedupeKey);
     if (existingPromise) return existingPromise;
 
-    const task = this.synthesizeEdgeOrOffline(req, edgeFileName, offlineFileName).finally(() => {
+    const task = this.synthesizeEdgeOrFallback(
+      req,
+      edgeFileName,
+      offlineFileName,
+      allowFastDictFallback,
+    ).finally(() => {
       this.inflight.delete(dedupeKey);
     });
     this.inflight.set(dedupeKey, task);
     return task;
   }
 
-  private async synthesizeEdgeOrOffline(
+  private async synthesizeEdgeOrFallback(
     req: TtsSynthesisRequest,
     edgeFileName: string,
     offlineFileName: string,
+    allowFastDictFallback: boolean,
   ): Promise<AudioResolveResult> {
     const inEdgeCooldown = Date.now() < this.edgeCooldownUntil;
 
@@ -322,11 +341,17 @@ export class AudioService {
       } catch (err) {
         this.consecutiveEdgeFailures += 1;
         if (this.consecutiveEdgeFailures >= 2) {
-          // Circuit-breaker: avoid 6s hang on every word when network cannot reach Edge TTS
-          this.edgeCooldownUntil = Date.now() + 90_000;
+          // Circuit-breaker: avoid repeated timeouts when Edge TTS is unreachable on current network
+          this.edgeCooldownUntil = Date.now() + 120_000;
         }
-        console.warn('[AudioService] Edge TTS failed, falling back to macOS say:', (err as Error).message);
+        console.warn('[AudioService] Edge TTS failed, using fast fallback:', (err as Error).message);
       }
+    }
+
+    // Fast natural online fallback (Youdao ~150ms direct in China) before robotic macOS offline say
+    if (!this.voiceSettings.preferOffline && allowFastDictFallback) {
+      const fastDict = await this.tryResolveHumanAudio(req.text, req.language);
+      if (fastDict) return fastDict;
     }
 
     const offlinePath = this.cache.getFilePath(offlineFileName);
@@ -376,25 +401,37 @@ export class AudioService {
     }
   }
 
+  /**
+   * Concurrent, segment-granular warmup so progress ticks smoothly within 200ms
+   * and a 30-word group finishes in seconds instead of blocking serially.
+   */
   async warmupGroupItems(
     items: Array<{ term: string; segments: AudioSegment[] }>,
     onProgress: (progress: WarmupProgress) => void,
     isCancelled: () => boolean,
+    concurrency = 4,
   ): Promise<WarmupProgress> {
-    // Fresh explicit warmup resets cooldown so user gets HD audio whenever network is available
-    this.consecutiveEdgeFailures = 0;
-    this.edgeCooldownUntil = 0;
-
     const prepared = items.map((entry) => ({
       term: entry.term,
       ttsSegments: entry.segments.filter((s) => s.kind === 'tts'),
+      remaining: 0,
     }));
+    prepared.forEach((p) => {
+      p.remaining = p.ttsSegments.length;
+    });
+
+    const flatTasks: Array<{ itemIdx: number; term: string; seg: AudioSegment }> = [];
+    prepared.forEach((p, itemIdx) => {
+      for (const seg of p.ttsSegments) {
+        flatTasks.push({ itemIdx, term: p.term, seg });
+      }
+    });
 
     const totalItems = prepared.length;
-    const totalSegments = prepared.reduce((sum, e) => sum + e.ttsSegments.length, 0);
+    const totalSegments = flatTasks.length;
 
     const progress: WarmupProgress = {
-      completedItems: 0,
+      completedItems: prepared.filter((p) => p.remaining === 0).length,
       totalItems,
       completedSegments: 0,
       totalSegments,
@@ -408,37 +445,35 @@ export class AudioService {
 
     onProgress({ ...progress });
 
-    for (const entry of prepared) {
-      if (isCancelled()) {
-        progress.cancelled = true;
-        progress.done = true;
-        onProgress({ ...progress });
-        return progress;
-      }
+    let cursor = 0;
+    const worker = async (): Promise<void> => {
+      while (cursor < flatTasks.length) {
+        if (isCancelled()) return;
+        const task = flatTasks[cursor++];
+        progress.currentTerm = task.term;
 
-      progress.currentTerm = entry.term;
-      for (const seg of entry.ttsSegments) {
-        if (isCancelled()) {
-          progress.cancelled = true;
-          progress.done = true;
-          onProgress({ ...progress });
-          return progress;
-        }
         try {
-          const res = await this.resolveTtsSegment(seg);
+          const res = await this.resolveTtsSegment(task.seg);
           if (res.source === 'cache') progress.cachedHits += 1;
           else if (res.source === 'macos-say') progress.fallbackCount += 1;
           else progress.synthesizedCount += 1;
         } catch {
-          // Skip individual segment error without breaking group warmup
+          // Non-fatal individual segment error
         }
+
         progress.completedSegments += 1;
+        prepared[task.itemIdx].remaining -= 1;
+        if (prepared[task.itemIdx].remaining === 0) {
+          progress.completedItems += 1;
+        }
+        onProgress({ ...progress });
       }
+    };
 
-      progress.completedItems += 1;
-      onProgress({ ...progress });
-    }
+    const workerCount = Math.min(concurrency, Math.max(1, flatTasks.length));
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
 
+    progress.cancelled = isCancelled();
     progress.done = true;
     onProgress({ ...progress });
     return progress;

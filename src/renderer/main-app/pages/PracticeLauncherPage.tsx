@@ -468,20 +468,28 @@ export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
                 }
               >
                 {warmupProgress.cancelled
-                  ? `已取消预热（已完成 ${warmupProgress.completedItems}/${warmupProgress.totalItems} 词）`
+                  ? `已转为后台静默缓存（已就绪 ${warmupProgress.completedItems}/${warmupProgress.totalItems} 词）`
                   : warmupProgress.done
-                    ? `本组 ${warmupProgress.totalItems} 词已全部离线缓存到本地（命中已有缓存 ${warmupProgress.cachedHits} · 新合成 ${warmupProgress.synthesizedCount}${warmupProgress.fallbackCount > 0 ? ` · 离线兜底 ${warmupProgress.fallbackCount}` : ''}），断网也能零等待畅听！`
-                    : `正在离线预热本组：${warmupProgress.completedItems} / ${warmupProgress.totalItems} 词（当前：${warmupProgress.currentTerm}）`}
+                    ? `本组 ${warmupProgress.totalItems} 词（${warmupProgress.totalSegments} 段音频）已全部缓存到本地（命中已有 ${warmupProgress.cachedHits} · 新缓存 ${warmupProgress.synthesizedCount}${warmupProgress.fallbackCount > 0 ? ` · 离线 ${warmupProgress.fallbackCount}` : ''}），断网也能零等待畅听！`
+                    : `正在并发预热：${warmupProgress.completedSegments}/${warmupProgress.totalSegments} 段音频 · 已完成 ${warmupProgress.completedItems}/${warmupProgress.totalItems} 词（${warmupProgress.currentTerm}）`}
               </span>
             </div>
 
             {!warmupProgress.done ? (
-              <button
-                onClick={() => void handleCancelWarmup()}
-                className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] text-slate-200 flex items-center gap-1"
-              >
-                <X className="w-3 h-3" /> 取消
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => void handleLaunch(true)}
+                  className="px-2.5 py-1 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-[11px] font-semibold text-white transition"
+                >
+                  直接边听边缓存 →
+                </button>
+                <button
+                  onClick={() => void handleCancelWarmup()}
+                  className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] text-slate-200 flex items-center gap-1"
+                >
+                  <X className="w-3 h-3" /> 取消
+                </button>
+              </div>
             ) : (
               <button
                 onClick={() => setWarmupProgress(null)}
@@ -493,13 +501,13 @@ export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
             )}
           </div>
 
-          {!warmupProgress.done && warmupProgress.totalItems > 0 && (
+          {!warmupProgress.done && warmupProgress.totalSegments > 0 && (
             <div className="h-1.5 w-full rounded-full bg-black/30 overflow-hidden">
               <div
-                className="h-full bg-gradient-to-r from-sky-400 to-indigo-400 transition-all duration-300"
+                className="h-full bg-gradient-to-r from-sky-400 to-indigo-400 transition-all duration-200"
                 style={{
                   width: `${Math.round(
-                    (warmupProgress.completedItems / warmupProgress.totalItems) * 100,
+                    (warmupProgress.completedSegments / warmupProgress.totalSegments) * 100,
                   )}%`,
                 }}
               />

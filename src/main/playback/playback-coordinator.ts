@@ -251,6 +251,8 @@ export class PlaybackCoordinator {
   }
 
   async startSession(config: ListeningSessionConfig, openFloating = true): Promise<PlaybackSnapshot> {
+    // Preempt any foreground warmup immediately so playback starts with zero queue wait
+    this.cancelWarmup();
     this.stopInternal(false);
 
     const isGlobalDue = config.collectionId === ALL_DUE_COLLECTION_ID;

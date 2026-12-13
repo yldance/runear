@@ -5,7 +5,7 @@ export class HumanDictAudioProvider {
   readonly extension = '.mp3' as const;
   readonly mimeType = 'audio/mpeg';
 
-  constructor(private readonly timeoutMs = 4500) {}
+  constructor(private readonly timeoutMs = 3500) {}
 
   async fetchWordAudio(
     term: string,
@@ -13,15 +13,29 @@ export class HumanDictAudioProvider {
     outputFilePath: string,
   ): Promise<void> {
     const cleaned = term.trim();
-    if (!cleaned || cleaned.length > 48) {
-      throw new Error('Term not suitable for dictionary audio');
+    if (!cleaned || cleaned.length > 120) {
+      throw new Error('Text too long for dictionary audio');
     }
 
     const typeParam = accent === 'en-GB' ? '1' : '2';
     const url = `https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(cleaned)}&type=${typeParam}`;
+    await this.downloadMp3(url, outputFilePath);
+  }
+
+  async fetchChineseAudio(text: string, outputFilePath: string): Promise<void> {
+    const cleaned = text.trim();
+    if (!cleaned || cleaned.length > 80) {
+      throw new Error('Chinese text too long for fast dict audio');
+    }
+
+    const url = `https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(cleaned)}&le=zh`;
+    await this.downloadMp3(url, outputFilePath);
+  }
+
+  private async downloadMp3(url: string, outputFilePath: string): Promise<void> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
-    const tmpPath = `${outputFilePath}.${Date.now()}.tmp`;
+    const tmpPath = `${outputFilePath}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
 
     try {
       const res = await fetch(url, { signal: controller.signal });
