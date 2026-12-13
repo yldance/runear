@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import { IPC_CHANNELS, type ElsApi } from '@shared/ipc/channels';
+import { IPC_CHANNELS, type ElsApi, type WarmupProgress } from '@shared/ipc/channels';
 import type { PlayAudioCommand, PlaybackSnapshot } from '@shared/models/session';
 
 function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
@@ -58,6 +58,10 @@ const api: ElsApi = {
     getCacheStats: () => ipcRenderer.invoke(IPC_CHANNELS.AUDIO_GET_CACHE_STATS),
     clearCache: () => ipcRenderer.invoke(IPC_CHANNELS.AUDIO_CLEAR_CACHE),
     previewVoice: (req) => ipcRenderer.invoke(IPC_CHANNELS.AUDIO_PREVIEW_VOICE, req),
+    warmupGroup: (config) => ipcRenderer.invoke(IPC_CHANNELS.AUDIO_WARMUP_GROUP, config),
+    cancelWarmup: () => ipcRenderer.invoke(IPC_CHANNELS.AUDIO_CANCEL_WARMUP),
+    onWarmupProgress: (cb: (progress: WarmupProgress) => void) =>
+      subscribe(IPC_CHANNELS.AUDIO_WARMUP_PROGRESS, cb),
   },
   wordbooks: {
     list: () => ipcRenderer.invoke(IPC_CHANNELS.WORDBOOK_LIST),

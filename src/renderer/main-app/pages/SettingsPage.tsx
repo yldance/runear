@@ -6,7 +6,6 @@ import {
   Loader2,
   Mic,
   PictureInPicture2,
-  Shuffle,
   Sparkles,
   Trash2,
   Volume2,
@@ -88,18 +87,6 @@ export const SettingsPage: React.FC = () => {
     }
   };
 
-  const toggleRotatedHost = (voiceId: string): void => {
-    if (!settings) return;
-    const current = settings.voices.rotatedUsVoiceIds;
-    const exists = current.includes(voiceId);
-    // Keep at least 1 voice in rotation pool
-    if (exists && current.length <= 1) return;
-    const nextIds = exists ? current.filter((id) => id !== voiceId) : [...current, voiceId];
-    void updateSettings({
-      voices: { ...settings.voices, rotatedUsVoiceIds: nextIds },
-    });
-  };
-
   if (!settings) return null;
 
   const isOpenAi = settings.voices.engine === 'openai';
@@ -155,8 +142,8 @@ export const SettingsPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Realism Boost Toggles */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+        {/* Realism Boost Toggle */}
+        <div className="text-xs">
           <label className="flex items-start gap-2.5 p-3 rounded-xl bg-white/4 border border-white/8 cursor-pointer">
             <input
               type="checkbox"
@@ -171,29 +158,7 @@ export const SettingsPage: React.FC = () => {
             <div>
               <div className="font-medium text-slate-100">单词读音优先使用「真人母语录音」</div>
               <div className="text-[11px] text-slate-400 mt-0.5">
-                单字播报走词典真人录音，例句走高清美式播客语音，听感更真实。
-              </div>
-            </div>
-          </label>
-
-          <label className="flex items-start gap-2.5 p-3 rounded-xl bg-white/4 border border-white/8 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={settings.voices.rotateUsHosts}
-              onChange={(e) =>
-                void updateSettings({
-                  voices: { ...settings.voices, rotateUsHosts: e.target.checked },
-                })
-              }
-              className="accent-indigo-500 mt-0.5"
-            />
-            <div>
-              <div className="font-medium text-slate-100 flex items-center gap-1.5">
-                <Shuffle className="w-3.5 h-3.5 text-sky-300" />
-                美式主播自动轮换（像多人播客）
-              </div>
-              <div className="text-[11px] text-slate-400 mt-0.5">
-                每换一个单词自动切换不同美式男女主播，听久不腻、顺便适应多元美音。
+                单字播报走词典真人录音，例句走高清美式播客语音；单次练习全程固定由你开练前选好的同一位主播播报。
               </div>
             </div>
           </label>
@@ -302,10 +267,8 @@ export const SettingsPage: React.FC = () => {
           <div className="flex items-center justify-between text-[11px] text-slate-400">
             <span>
               {isOpenAi
-                ? '选择 OpenAI 美式播客主播（填好 Key 后即可点击 🔊 试听）'
-                : settings.voices.rotateUsHosts
-                  ? `勾选参与轮换的美式主播（已选 ${settings.voices.rotatedUsVoiceIds.length} 位），点卡片设为主主播`
-                  : '点击卡片切换默认美式主播，点击 🔊 立即试听真实播客例句'}
+                ? '选择默认 OpenAI 美式播客主播（填好 Key 后点击 🔊 试听，开练前也可随时切换）'
+                : '点击卡片设为默认美式主播，点击 🔊 立即试听真实播客例句（每次开练前也可在「听力训练」页自由切换）'}
             </span>
           </div>
 
@@ -314,8 +277,6 @@ export const SettingsPage: React.FC = () => {
               const isPrimary = isOpenAi
                 ? settings.voices.openai.voice === profile.id
                 : settings.voices.enUsVoice === profile.id;
-              const isInRotation =
-                !isOpenAi && settings.voices.rotatedUsVoiceIds.includes(profile.id);
               const isPreviewing = previewingVoiceId === profile.id;
 
               return (
@@ -395,21 +356,6 @@ export const SettingsPage: React.FC = () => {
                         '点卡片设为主主播'
                       )}
                     </span>
-
-                    {!isOpenAi && settings.voices.rotateUsHosts && (
-                      <label
-                        onClick={(e) => e.stopPropagation()}
-                        className="flex items-center gap-1.5 text-slate-300 cursor-pointer"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={isInRotation}
-                          onChange={() => toggleRotatedHost(profile.id)}
-                          className="accent-sky-400"
-                        />
-                        加入轮换
-                      </label>
-                    )}
                   </div>
                 </div>
               );

@@ -223,6 +223,12 @@ async function bootstrap(): Promise<void> {
   ipcMain.handle(IPC_CHANNELS.AUDIO_PREVIEW_VOICE, (_e, req: VoicePreviewRequest) =>
     coordinator!.previewVoice(req),
   );
+  ipcMain.handle(IPC_CHANNELS.AUDIO_WARMUP_GROUP, (_e, config: ListeningSessionConfig) =>
+    coordinator!.warmupGroup(config),
+  );
+  ipcMain.handle(IPC_CHANNELS.AUDIO_CANCEL_WARMUP, () => {
+    coordinator!.cancelWarmup();
+  });
 
   // --- Wordbooks & Items IPC ---
   ipcMain.handle(IPC_CHANNELS.WORDBOOK_LIST, () => wordbooks.listCollections());

@@ -1,6 +1,6 @@
 import type { Agent } from 'http';
 import type { AudioSegment } from '@shared/models/session';
-import type { AudioCacheStats, VoicePreviewRequest } from '@shared/ipc/channels';
+import type { AudioCacheStats, VoicePreviewRequest, WarmupProgress } from '@shared/ipc/channels';
 import {
   DEFAULT_APP_SETTINGS,
   OPENAI_PODCAST_VOICES,
@@ -37,6 +37,8 @@ export class AudioService {
   private readonly fallbackProvider: TtsAudioProvider;
   private readonly inflight = new Map<string, Promise<AudioResolveResult>>();
   private voiceSettings: VoiceSettings = structuredClone(DEFAULT_APP_SETTINGS.voices);
+  private consecutiveEdgeFailures = 0;
+  private edgeCooldownUntil = 0;
 
   constructor(
     cacheDir: string,
@@ -82,6 +84,10 @@ export class AudioService {
   async resolveVoicePreview(req: VoicePreviewRequest): Promise<AudioResolveResult> {
     const text = req.text.trim();
     if (!text) throw new Error('试听文本为空');
+
+    // Explicit manual voice audition always tests fresh connectivity
+    this.consecutiveEdgeFailures = 0;
+    this.edgeCooldownUntil = 0;
 
     const gender = inferVoiceGender(req.voice);
     if (req.engine === 'openai') {
@@ -298,10 +304,14 @@ export class AudioService {
     edgeFileName: string,
     offlineFileName: string,
   ): Promise<AudioResolveResult> {
-    if (!this.voiceSettings.preferOffline) {
+    const inEdgeCooldown = Date.now() < this.edgeCooldownUntil;
+
+    if (!this.voiceSettings.preferOffline && !inEdgeCooldown) {
       const edgePath = this.cache.getFilePath(edgeFileName);
       try {
         await this.edgeProvider.synthesizeToFile(req, edgePath);
+        this.consecutiveEdgeFailures = 0;
+        this.edgeCooldownUntil = 0;
         return {
           filePath: edgePath,
           fileName: edgeFileName,
@@ -310,6 +320,11 @@ export class AudioService {
           nativeRateApplied: true,
         };
       } catch (err) {
+        this.consecutiveEdgeFailures += 1;
+        if (this.consecutiveEdgeFailures >= 2) {
+          // Circuit-breaker: avoid 6s hang on every word when network cannot reach Edge TTS
+          this.edgeCooldownUntil = Date.now() + 90_000;
+        }
         console.warn('[AudioService] Edge TTS failed, falling back to macOS say:', (err as Error).message);
       }
     }
@@ -335,13 +350,17 @@ export class AudioService {
     };
   }
 
-  prefetchSegments(segments: AudioSegment[], concurrency = 2): void {
+  prefetchSegments(
+    segments: AudioSegment[],
+    concurrency = 2,
+    shouldContinue: () => boolean = () => true,
+  ): void {
     const ttsSegments = segments.filter((s) => s.kind === 'tts');
     if (ttsSegments.length === 0) return;
 
     let cursor = 0;
     const worker = async (): Promise<void> => {
-      while (cursor < ttsSegments.length) {
+      while (cursor < ttsSegments.length && shouldContinue()) {
         const seg = ttsSegments[cursor++];
         try {
           await this.resolveTtsSegment(seg);
@@ -355,5 +374,73 @@ export class AudioService {
     for (let i = 0; i < workerCount; i++) {
       void worker();
     }
+  }
+
+  async warmupGroupItems(
+    items: Array<{ term: string; segments: AudioSegment[] }>,
+    onProgress: (progress: WarmupProgress) => void,
+    isCancelled: () => boolean,
+  ): Promise<WarmupProgress> {
+    // Fresh explicit warmup resets cooldown so user gets HD audio whenever network is available
+    this.consecutiveEdgeFailures = 0;
+    this.edgeCooldownUntil = 0;
+
+    const prepared = items.map((entry) => ({
+      term: entry.term,
+      ttsSegments: entry.segments.filter((s) => s.kind === 'tts'),
+    }));
+
+    const totalItems = prepared.length;
+    const totalSegments = prepared.reduce((sum, e) => sum + e.ttsSegments.length, 0);
+
+    const progress: WarmupProgress = {
+      completedItems: 0,
+      totalItems,
+      completedSegments: 0,
+      totalSegments,
+      currentTerm: prepared[0]?.term ?? '',
+      cachedHits: 0,
+      synthesizedCount: 0,
+      fallbackCount: 0,
+      done: false,
+      cancelled: false,
+    };
+
+    onProgress({ ...progress });
+
+    for (const entry of prepared) {
+      if (isCancelled()) {
+        progress.cancelled = true;
+        progress.done = true;
+        onProgress({ ...progress });
+        return progress;
+      }
+
+      progress.currentTerm = entry.term;
+      for (const seg of entry.ttsSegments) {
+        if (isCancelled()) {
+          progress.cancelled = true;
+          progress.done = true;
+          onProgress({ ...progress });
+          return progress;
+        }
+        try {
+          const res = await this.resolveTtsSegment(seg);
+          if (res.source === 'cache') progress.cachedHits += 1;
+          else if (res.source === 'macos-say') progress.fallbackCount += 1;
+          else progress.synthesizedCount += 1;
+        } catch {
+          // Skip individual segment error without breaking group warmup
+        }
+        progress.completedSegments += 1;
+      }
+
+      progress.completedItems += 1;
+      onProgress({ ...progress });
+    }
+
+    progress.done = true;
+    onProgress({ ...progress });
+    return progress;
   }
 }

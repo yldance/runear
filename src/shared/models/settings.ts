@@ -212,7 +212,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     enUsVoice: 'en-US-AvaMultilingualNeural',
     enGbVoice: 'en-GB-SoniaNeural',
     zhCnVoice: 'zh-CN-XiaoxiaoNeural',
-    rotateUsHosts: true,
+    rotateUsHosts: false,
     rotatedUsVoiceIds: [
       'en-US-AvaMultilingualNeural',
       'en-US-AndrewMultilingualNeural',

@@ -10,12 +10,14 @@ import {
   type PlaybackSnapshot,
   type PlaybackStatus,
 } from '@shared/models/session';
-import { IPC_CHANNELS, type VoicePreviewRequest, type VoicePreviewResult } from '@shared/ipc/channels';
 import {
-  findVoiceDisplayName,
-  OPENAI_PODCAST_VOICES,
-  type VoiceSettings,
-} from '@shared/models/settings';
+  IPC_CHANNELS,
+  type VoicePreviewRequest,
+  type VoicePreviewResult,
+  type WarmupProgress,
+} from '@shared/ipc/channels';
+import { findVoiceDisplayName, type VoiceSettings } from '@shared/models/settings';
+import { isWordStudyItem } from '@shared/models/study-item';
 import { compileStudyItem } from '@shared/engine/script-compiler';
 import { QueueScheduler } from '@shared/engine/queue-scheduler';
 import type { AudioService } from '../audio/audio-service';
@@ -53,9 +55,10 @@ export class PlaybackCoordinator {
   private audioSource: AudioSourceKind | null = null;
   private activeHostName = '';
   private lastError: string | null = null;
-  private hostRotationCursor = 0;
   private activeGroupIndex = -1;
   private activeTotalGroups = 0;
+  private prefetchEpoch = 0;
+  private warmupEpoch = 0;
 
   private silenceTimer: NodeJS.Timeout | null = null;
   private silenceDeadline = 0;
@@ -128,19 +131,83 @@ export class PlaybackCoordinator {
     };
   }
 
-  private pickUsVoiceForItem(voices: VoiceSettings, offset = 0): string {
+  private resolveSessionUsVoice(voices: VoiceSettings, overrideVoiceId?: string): string {
+    const requested = overrideVoiceId ?? this.sessionConfig?.usVoiceId;
+    if (requested?.trim()) return requested.trim();
     if (voices.engine === 'openai' && voices.openai.apiKey.trim()) {
-      if (voices.rotateUsHosts) {
-        const pool = OPENAI_PODCAST_VOICES.map((v) => v.id);
-        return pool[(this.hostRotationCursor + offset) % pool.length];
-      }
       return voices.openai.voice || 'coral';
     }
-
-    if (voices.rotateUsHosts && voices.rotatedUsVoiceIds.length > 0) {
-      return voices.rotatedUsVoiceIds[(this.hostRotationCursor + offset) % voices.rotatedUsVoiceIds.length];
-    }
     return voices.enUsVoice;
+  }
+
+  private startWholeGroupSilentPrefetch(): void {
+    if (!this.scheduler || !this.activeScript || this.isPreview) return;
+    const appSettings = this.settings.get();
+    const chosenUsVoice = this.resolveSessionUsVoice(appSettings.voices);
+    const currentPrefetchEpoch = ++this.prefetchEpoch;
+
+    const queueItems = this.scheduler.getState().items;
+    const currentIndex = this.scheduler.getState().currentIndex;
+    // Silently pre-cache the rest of this group (capped at 60 items so giant "all" queues stay light)
+    const remaining = [
+      ...queueItems.slice(currentIndex + 1),
+      ...queueItems.slice(0, currentIndex),
+    ].slice(0, 60);
+
+    const allSegments: AudioSegment[] = [];
+    for (const item of remaining) {
+      allSegments.push(
+        ...compileStudyItem(item, this.activeScript, this.globalRate, appSettings.voices, chosenUsVoice),
+      );
+    }
+
+    this.audioService.prefetchSegments(
+      allSegments,
+      2,
+      () => this.prefetchEpoch === currentPrefetchEpoch,
+    );
+  }
+
+  async warmupGroup(config: ListeningSessionConfig): Promise<WarmupProgress> {
+    const currentWarmupEpoch = ++this.warmupEpoch;
+    const isGlobalDue = config.collectionId === ALL_DUE_COLLECTION_ID;
+    const sourceItems = isGlobalDue
+      ? this.wordbooks.listAllDueItems()
+      : this.wordbooks.listItems(config.collectionId, config.filter);
+
+    if (sourceItems.length === 0) {
+      throw new Error('当前筛选条件下没有可预热的单词');
+    }
+
+    const script = this.scripts.get(config.scriptId) ?? this.scripts.list()[0];
+    if (!script) {
+      throw new Error('找不到可用的播报模板');
+    }
+
+    const appSettings = this.settings.get();
+    this.audioService.updateVoiceSettings(appSettings.voices);
+
+    const scheduler = new QueueScheduler(sourceItems, config);
+    const groupItems = scheduler.getState().items.slice(0, 100);
+    const chosenUsVoice = this.resolveSessionUsVoice(appSettings.voices, config.usVoiceId);
+    const rate = config.globalRate || 1.0;
+
+    const compiled = groupItems.map((item) => ({
+      term: isWordStudyItem(item) ? item.payload.term : item.id,
+      segments: compileStudyItem(item, script, rate, appSettings.voices, chosenUsVoice),
+    }));
+
+    return this.audioService.warmupGroupItems(
+      compiled,
+      (progress) => {
+        this.windowManager.broadcastToAll(IPC_CHANNELS.AUDIO_WARMUP_PROGRESS, progress);
+      },
+      () => this.warmupEpoch !== currentWarmupEpoch,
+    );
+  }
+
+  cancelWarmup(): void {
+    this.warmupEpoch += 1;
   }
 
   async previewVoice(req: VoicePreviewRequest): Promise<VoicePreviewResult> {
@@ -253,6 +320,8 @@ export class PlaybackCoordinator {
     }
 
     await this.playCurrentItemFromStart();
+    // Kick off silent background pre-caching for the entire remaining group
+    this.startWholeGroupSilentPrefetch();
     return this.getSnapshot();
   }
 
@@ -300,6 +369,7 @@ export class PlaybackCoordinator {
       filter,
       batchSize: saved?.batchSize ?? appSettings.defaultBatchSize,
       groupIndex: saved?.groupIndex ?? targetCol.currentGroupIndex,
+      usVoiceId: saved?.usVoiceId,
       order: saved?.order ?? 'sequential',
       loopMode: saved?.loopMode ?? 'loop_list',
       repeatPerItem: saved?.repeatPerItem ?? appSettings.defaultRepeatPerItem,
@@ -433,6 +503,7 @@ export class PlaybackCoordinator {
 
   private stopInternal(emit: boolean): void {
     this.epoch += 1;
+    this.prefetchEpoch += 1;
     this.clearSilenceTimer();
     this.status = 'idle';
     this.segments = [];
@@ -495,6 +566,7 @@ export class PlaybackCoordinator {
 
     if (this.scheduler && this.scheduler.getCurrentItem()) {
       await this.playCurrentItemFromStart();
+      this.startWholeGroupSilentPrefetch();
     } else {
       this.emitSnapshot();
     }
@@ -585,8 +657,7 @@ export class PlaybackCoordinator {
     const appSettings = this.settings.get();
     this.audioService.updateVoiceSettings(appSettings.voices);
 
-    const chosenUsVoice = this.pickUsVoiceForItem(appSettings.voices, 0);
-    this.hostRotationCursor += 1;
+    const chosenUsVoice = this.resolveSessionUsVoice(appSettings.voices);
 
     this.segments = compileStudyItem(
       item,
@@ -603,20 +674,6 @@ export class PlaybackCoordinator {
       const updated = this.wordbooks.recordListen(item.id);
       if (updated) this.scheduler.updateItemInQueue(updated);
     }
-
-    // Background prefetch next 2 upcoming items with their upcoming rotated voices
-    const upcoming = this.scheduler.peekUpcoming(2);
-    upcoming.forEach((nextItem, idx) => {
-      const nextVoice = this.pickUsVoiceForItem(appSettings.voices, idx);
-      const nextSegs = compileStudyItem(
-        nextItem,
-        this.activeScript!,
-        this.globalRate,
-        appSettings.voices,
-        nextVoice,
-      );
-      this.audioService.prefetchSegments(nextSegs, 2);
-    });
 
     await this.playSegmentAt(currentEpoch, 0);
   }

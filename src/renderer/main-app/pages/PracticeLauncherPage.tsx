@@ -5,9 +5,12 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  DownloadCloud,
   EyeOff,
   Flame,
   Headphones,
+  Loader2,
+  Mic,
   PictureInPicture2,
   Play,
   Repeat,
@@ -15,11 +18,18 @@ import {
   Sliders,
   Sparkles,
   Volume2,
+  X,
 } from 'lucide-react';
 import type { CollectionWithStats, StudyItem, WordItemPayload } from '@shared/models/study-item';
 import { isWordStudyItem } from '@shared/models/study-item';
 import { WORD_STEP_META, type PlaybackScript } from '@shared/models/playback-script';
 import { formatReviewHint } from '@shared/engine/srs-scheduler';
+import {
+  OPENAI_PODCAST_VOICES,
+  US_PODCAST_VOICES,
+  type TtsEngineKind,
+} from '@shared/models/settings';
+import type { WarmupProgress } from '@shared/ipc/channels';
 import {
   ALL_DUE_COLLECTION_ID,
   type DailyStudyStats,
@@ -78,12 +88,16 @@ export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
   const [loopMode, setLoopMode] = useState<LoopMode>('loop_list');
   const [repeatPerItem, setRepeatPerItem] = useState(2);
   const [scriptId, setScriptId] = useState('builtin-classic');
+  const [ttsEngine, setTtsEngine] = useState<TtsEngineKind>('edge');
+  const [selectedUsVoiceId, setSelectedUsVoiceId] = useState('en-US-AvaMultilingualNeural');
   const [globalRate, setGlobalRate] = useState(1.0);
   const [blindMode, setBlindMode] = useState(true);
   const [hardWordBoost, setHardWordBoost] = useState(true);
   const [removeKnownFromLoop, setRemoveKnownFromLoop] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [launching, setLaunching] = useState(false);
+  const [warmingUp, setWarmingUp] = useState(false);
+  const [warmupProgress, setWarmupProgress] = useState<WarmupProgress | null>(null);
 
   useEffect(() => {
     const load = async (): Promise<void> => {
@@ -122,6 +136,16 @@ export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
         setScriptId(preferredScript);
       }
 
+      const useOpenAi =
+        settings.voices.engine === 'openai' && Boolean(settings.voices.openai.apiKey.trim());
+      setTtsEngine(useOpenAi ? 'openai' : 'edge');
+      const hostPool = useOpenAi ? OPENAI_PODCAST_VOICES : US_PODCAST_VOICES;
+      const defaultVoice = useOpenAi ? settings.voices.openai.voice : settings.voices.enUsVoice;
+      const preferredVoice =
+        (last?.usVoiceId && hostPool.some((v) => v.id === last.usVoiceId) ? last.usVoiceId : null) ??
+        defaultVoice;
+      setSelectedUsVoiceId(preferredVoice);
+
       if (last) {
         setFilter(last.filter);
         if (last.batchSize === 'all' || [10, 20, 30, 50].includes(last.batchSize)) {
@@ -149,6 +173,16 @@ export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
   useEffect(() => {
     void window.elsApi.stats.getDaily().then(setStats);
   }, [snapshot?.currentIndex, snapshot?.currentItem?.masteryStatus, snapshot?.currentItem?.listenCount]);
+
+  useEffect(() => {
+    const unsub = window.elsApi.audioHost.onWarmupProgress((progress) => {
+      setWarmupProgress(progress);
+      if (progress.done) {
+        setWarmingUp(false);
+      }
+    });
+    return unsub;
+  }, []);
 
   useEffect(() => {
     if (!collectionId) return;
@@ -205,6 +239,48 @@ export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
     }
   };
 
+  const hostOptions = ttsEngine === 'openai' ? OPENAI_PODCAST_VOICES : US_PODCAST_VOICES;
+
+  const buildCurrentSessionConfig = (): ListeningSessionConfig | null => {
+    if (!collectionId || !activeScript) return null;
+    return {
+      collectionId,
+      filter,
+      batchSize: effectiveBatchSize,
+      groupIndex: isGroupedMode ? safeGroupIndex : undefined,
+      usVoiceId: selectedUsVoiceId,
+      order,
+      loopMode,
+      repeatPerItem,
+      scriptId: activeScript.id,
+      globalRate,
+      hardWordBoost,
+      blindMode,
+      removeKnownFromLoop,
+    };
+  };
+
+  const handleWarmupGroup = async (): Promise<void> => {
+    const config = buildCurrentSessionConfig();
+    if (!config) return;
+    setErrorMsg(null);
+    setWarmingUp(true);
+    setWarmupProgress(null);
+    try {
+      const finalProgress = await window.elsApi.audioHost.warmupGroup(config);
+      setWarmupProgress(finalProgress);
+    } catch (err) {
+      setErrorMsg((err as Error).message || '离线预热失败');
+    } finally {
+      setWarmingUp(false);
+    }
+  };
+
+  const handleCancelWarmup = async (): Promise<void> => {
+    await window.elsApi.audioHost.cancelWarmup();
+    setWarmingUp(false);
+  };
+
   const handleLaunchDueReview = async (): Promise<void> => {
     if (!activeScript) return;
     setErrorMsg(null);
@@ -214,6 +290,7 @@ export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
         collectionId: ALL_DUE_COLLECTION_ID,
         filter: 'due',
         batchSize: 'all',
+        usVoiceId: selectedUsVoiceId,
         order: 'sequential',
         loopMode: 'once',
         repeatPerItem,
@@ -232,24 +309,11 @@ export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
   };
 
   const handleLaunch = async (openFloating: boolean): Promise<void> => {
-    if (!collectionId || !activeScript) return;
+    const config = buildCurrentSessionConfig();
+    if (!config) return;
     setErrorMsg(null);
     setLaunching(true);
     try {
-      const config: ListeningSessionConfig = {
-        collectionId,
-        filter,
-        batchSize: effectiveBatchSize,
-        groupIndex: isGroupedMode ? safeGroupIndex : undefined,
-        order,
-        loopMode,
-        repeatPerItem,
-        scriptId: activeScript.id,
-        globalRate,
-        hardWordBoost,
-        blindMode,
-        removeKnownFromLoop,
-      };
       await window.elsApi.playback.startSession(config, openFloating);
     } catch (err) {
       setErrorMsg((err as Error).message || '无法启动听力会话');
@@ -344,7 +408,7 @@ export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             disabled={launching || previewCount === 0}
             onClick={() => void handleLaunch(true)}
@@ -356,16 +420,93 @@ export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
               : `启动悬浮窗开始听 (${previewCount} 词)`}
           </button>
           <button
+            disabled={warmingUp || previewCount === 0}
+            onClick={() => void handleWarmupGroup()}
+            title="提前把本组全部音频缓存到本地硬盘，之后断网/通勤也能零等待畅听"
+            className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 disabled:opacity-45 text-sky-200 text-xs font-medium border border-sky-400/30 transition"
+          >
+            {warmingUp ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <DownloadCloud className="w-3.5 h-3.5" />
+            )}
+            离线预热本组
+          </button>
+          <button
             disabled={launching || previewCount === 0}
             onClick={() => void handleLaunch(false)}
             title="仅后台播放，不自动弹出悬浮窗"
-            className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white/8 hover:bg-white/12 disabled:opacity-45 text-slate-200 text-xs font-medium border border-white/10 transition"
+            className="flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-white/8 hover:bg-white/12 disabled:opacity-45 text-slate-300 text-xs font-medium border border-white/10 transition"
           >
             <Play className="w-3.5 h-3.5" />
-            仅后台播放
+            后台播
           </button>
         </div>
       </div>
+
+      {/* Live Group Warmup Progress Banner */}
+      {warmupProgress && (
+        <div
+          className={`rounded-xl border px-4 py-3 space-y-2 ${
+            warmupProgress.done && !warmupProgress.cancelled
+              ? 'bg-emerald-500/12 border-emerald-400/30'
+              : 'bg-sky-500/12 border-sky-400/30'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2">
+              {warmupProgress.done && !warmupProgress.cancelled ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0" />
+              ) : (
+                <Loader2 className="w-4 h-4 text-sky-300 animate-spin shrink-0" />
+              )}
+              <span
+                className={
+                  warmupProgress.done && !warmupProgress.cancelled
+                    ? 'text-emerald-200 font-medium'
+                    : 'text-sky-100'
+                }
+              >
+                {warmupProgress.cancelled
+                  ? `已取消预热（已完成 ${warmupProgress.completedItems}/${warmupProgress.totalItems} 词）`
+                  : warmupProgress.done
+                    ? `本组 ${warmupProgress.totalItems} 词已全部离线缓存到本地（命中已有缓存 ${warmupProgress.cachedHits} · 新合成 ${warmupProgress.synthesizedCount}${warmupProgress.fallbackCount > 0 ? ` · 离线兜底 ${warmupProgress.fallbackCount}` : ''}），断网也能零等待畅听！`
+                    : `正在离线预热本组：${warmupProgress.completedItems} / ${warmupProgress.totalItems} 词（当前：${warmupProgress.currentTerm}）`}
+              </span>
+            </div>
+
+            {!warmupProgress.done ? (
+              <button
+                onClick={() => void handleCancelWarmup()}
+                className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] text-slate-200 flex items-center gap-1"
+              >
+                <X className="w-3 h-3" /> 取消
+              </button>
+            ) : (
+              <button
+                onClick={() => setWarmupProgress(null)}
+                className="p-1 rounded text-slate-400 hover:text-slate-200"
+                title="关闭提示"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          {!warmupProgress.done && warmupProgress.totalItems > 0 && (
+            <div className="h-1.5 w-full rounded-full bg-black/30 overflow-hidden">
+              <div
+                className="h-full bg-gradient-to-r from-sky-400 to-indigo-400 transition-all duration-300"
+                style={{
+                  width: `${Math.round(
+                    (warmupProgress.completedItems / warmupProgress.totalItems) * 100,
+                  )}%`,
+                }}
+              />
+            </div>
+          )}
+        </div>
+      )}
 
       {errorMsg && (
         <div className="rounded-xl bg-rose-500/15 border border-rose-500/30 px-4 py-2.5 text-xs text-rose-200">
@@ -674,12 +815,71 @@ export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
           </section>
         </div>
 
-        {/* Right: Playback Script Selector & Queue Preview */}
+        {/* Right: Host Picker, Playback Script & Queue Preview */}
         <div className="lg:col-span-5 space-y-5">
-          {/* 3. Custom Playback Script */}
+          {/* 3. Pre-Session American Host Picker */}
+          <section className="rounded-2xl bg-[#141822] border border-white/8 p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-white flex items-center gap-1.5">
+                <Mic className="w-4 h-4 text-indigo-300" />
+                3. 本次播报美式主播
+              </h3>
+              <span className="text-[11px] text-slate-400">单次练习固定同主播</span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              {hostOptions.map((host) => {
+                const active = host.id === selectedUsVoiceId;
+                return (
+                  <div
+                    key={host.id}
+                    onClick={() => setSelectedUsVoiceId(host.id)}
+                    className={`px-3 py-2 rounded-xl border cursor-pointer transition flex items-center justify-between gap-1.5 ${
+                      active
+                        ? 'bg-indigo-500/18 border-indigo-400/50'
+                        : 'bg-white/[0.03] border-white/8 hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-bold text-slate-100">{host.name}</span>
+                        <span
+                          className={`text-[9.5px] px-1 rounded ${
+                            host.gender === 'female'
+                              ? 'bg-pink-500/15 text-pink-200'
+                              : 'bg-sky-500/15 text-sky-200'
+                          }`}
+                        >
+                          {host.gender === 'female' ? '女' : '男'}
+                        </span>
+                      </div>
+                      <div className="text-[10.5px] text-slate-400 truncate mt-0.5">{host.style}</div>
+                    </div>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void window.elsApi.audioHost.previewVoice({
+                          engine: ttsEngine,
+                          voice: host.id,
+                          language: 'en-US',
+                          text: host.sampleSentence,
+                        });
+                      }}
+                      title={`试听 ${host.name}`}
+                      className="shrink-0 p-1.5 rounded-lg text-slate-400 hover:bg-indigo-500/25 hover:text-indigo-200 transition"
+                    >
+                      <Volume2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* 4. Custom Playback Script */}
           <section className="rounded-2xl bg-[#141822] border border-white/8 p-5 space-y-3.5">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-white">3. 单字播报流程模板</h3>
+              <h3 className="text-sm font-semibold text-white">4. 单字播报流程模板</h3>
               <button
                 onClick={onGoToScriptBuilder}
                 className="text-xs text-indigo-300 hover:text-indigo-200 flex items-center gap-1"

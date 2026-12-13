@@ -51,6 +51,9 @@ export const IPC_CHANNELS = {
   AUDIO_GET_CACHE_STATS: 'audio:get-cache-stats',
   AUDIO_CLEAR_CACHE: 'audio:clear-cache',
   AUDIO_PREVIEW_VOICE: 'audio:preview-voice',
+  AUDIO_WARMUP_GROUP: 'audio:warmup-group',
+  AUDIO_CANCEL_WARMUP: 'audio:cancel-warmup',
+  AUDIO_WARMUP_PROGRESS: 'audio:warmup-progress',
 
   // Wordbooks & Study Items
   WORDBOOK_LIST: 'wordbook:list',
@@ -109,6 +112,19 @@ export interface VoicePreviewResult {
   voiceName: string;
 }
 
+export interface WarmupProgress {
+  completedItems: number;
+  totalItems: number;
+  completedSegments: number;
+  totalSegments: number;
+  currentTerm: string;
+  cachedHits: number;
+  synthesizedCount: number;
+  fallbackCount: number;
+  done: boolean;
+  cancelled: boolean;
+}
+
 export interface AudioCacheStats {
   fileCount: number;
   totalBytes: number;
@@ -148,6 +164,9 @@ export interface ElsApi {
     getCacheStats: () => Promise<AudioCacheStats>;
     clearCache: () => Promise<AudioCacheStats>;
     previewVoice: (req: VoicePreviewRequest) => Promise<VoicePreviewResult>;
+    warmupGroup: (config: ListeningSessionConfig) => Promise<WarmupProgress>;
+    cancelWarmup: () => Promise<void>;
+    onWarmupProgress: (cb: (progress: WarmupProgress) => void) => () => void;
   };
   wordbooks: {
     list: () => Promise<CollectionWithStats[]>;

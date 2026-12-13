@@ -14,6 +14,7 @@ export interface ListeningSessionConfig {
   filter: SessionFilter;
   batchSize: number | 'all';
   groupIndex?: number; // 0-based group cursor when order === 'sequential' && batchSize !== 'all'
+  usVoiceId?: string; // Selected American host for this session (stays consistent throughout the session)
   order: SessionOrder;
   loopMode: LoopMode;
   repeatPerItem: number; // 1..10

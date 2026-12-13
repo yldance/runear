@@ -189,4 +189,45 @@ describe('AudioService', () => {
     expect(offlineRes.source).toBe('macos-say');
     expect(fallback.synthesizeToFile).toHaveBeenCalledTimes(1);
   });
+
+  it('warms up an entire group with progress reporting and hits cache on second warmup', async () => {
+    const edgeSynth = vi.fn(async (_req, outPath: string) => {
+      fs.writeFileSync(outPath, Buffer.alloc(512, 5));
+    });
+    const edge: TtsAudioProvider = {
+      id: 'edge-tts',
+      extension: '.mp3',
+      mimeType: 'audio/mpeg',
+      synthesizeToFile: edgeSynth,
+    };
+
+    const service = new AudioService(createTempCacheDir(), { edge });
+    const events: number[] = [];
+
+    const batch = [
+      { term: 'resilient', segments: [{ ...sampleSentenceSegment, id: 'a', text: 'First sentence.' }] },
+      { term: 'mitigate', segments: [{ ...sampleSentenceSegment, id: 'b', text: 'Second sentence.' }] },
+    ];
+
+    const firstPass = await service.warmupGroupItems(
+      batch,
+      (p) => events.push(p.completedItems),
+      () => false,
+    );
+    expect(firstPass.done).toBe(true);
+    expect(firstPass.cancelled).toBe(false);
+    expect(firstPass.completedItems).toBe(2);
+    expect(firstPass.synthesizedCount).toBe(2);
+    expect(firstPass.cachedHits).toBe(0);
+    expect(events).toEqual([0, 1, 2, 2]);
+
+    const secondPass = await service.warmupGroupItems(
+      batch,
+      () => {},
+      () => false,
+    );
+    expect(secondPass.cachedHits).toBe(2);
+    expect(secondPass.synthesizedCount).toBe(0);
+    expect(edgeSynth).toHaveBeenCalledTimes(2);
+  });
 });
