@@ -8,7 +8,7 @@ export function createMainWindow(): BrowserWindow {
     minWidth: 920,
     minHeight: 620,
     show: false,
-    title: 'English Listening Studio',
+    title: 'RunEar — 润耳',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     trafficLightPosition: process.platform === 'darwin' ? { x: 16, y: 18 } : undefined,
     backgroundColor: '#0f1117',

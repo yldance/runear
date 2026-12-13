@@ -1,21 +1,21 @@
-# English Listening Studio v0.2.0 — 在线开源词库广场上线
+# RunEar（润耳）v0.2.0 — 正式更名 & 在线开源词库广场上线
 
-本版本新增 **「在线词库广场」**，彻底解决找词表难的问题，同时保持安装包极简轻量！
+> **Listen quietly, run smoothly.（悄悄磨耳，丝滑起飞）**
 
-## v0.2.0 新增亮点
+## v0.2.0 核心更新
+- **正式更名为 RunEar（润耳）**：更简洁好记的桌面端体验，自动无缝兼容并迁移旧版（English Listening Studio）本地词库与进度。
 - **内置「词库广场」页（8 套开源词书 · 22,348 词）**：
   - 首批收录：**雅思核心词汇 (3,575 词)**、**四级核心词 (2,607 词)**、**六级核心词 (2,345 词)**、**考研核心词 (3,728 词)**、**托福核心词 (4,264 词)**、**商务职场 BEC (2,825 词)**、**互联网与软件工程高频词 (1,665 词)**、**牛津 3000 日常与美剧高频词 (1,339 词)**。
   - 四六级 / 考研 / 雅思 / 托福 / BEC 均具备 **95%~99% 双语场景例句 + 美英音标 + 英英释义**。
 - **双源自动加速 & 无损版本更新**：
-  - 优先走 `jsDelivr` 全球加速源，自动容灾回退至 `GitHub Raw`，并支持本地索引缓存。
-  - 点击 **「下载并加入词库」** 瞬间导入本地 SQLite，后续离线即可练习；词书升级时自动保留你的「熟词 / 模糊 / 收藏 / 听词次数」进度。
-- **独立开源词库仓库 & 社区 PR 共建**：
-  - 词库托管于独立仓库 [yldance/els-wordbooks](https://github.com/yldance/els-wordbooks)，不增大桌面安装包体积，欢迎社区 PR 贡献更多词书！
+  - 优先走 `jsDelivr` 全球加速源，自动容灾回退至 `GitHub Raw`，支持本地目录缓存。
+  - 词书更新时保留用户的「熟词 / 模糊 / 收藏 / 听词次数」进度。
+- **安装包瘦身**：切换至 LZMA (`ULMO`) 压缩，`.dmg` 体积降至 **106 MB**，22,000+ 词书按需下载零占用安装包体积。
 
 ## 安装方式（macOS Apple Silicon）
-1. 下载下方附件 `English-Listening-Studio-v0.2.0-mac-arm64.dmg`。
-2. 双击打开，将 `English Listening Studio.app` 拖进 `Applications`（应用程序）。
+1. 下载下方附件 `RunEar-v0.2.0-mac-arm64.dmg`。
+2. 双击打开，将 `RunEar.app` 拖进 `Applications`（应用程序）。
 3. 首次打开若 macOS 提示未公证/已损坏，请在终端运行一次放行命令即可正常使用：
    ```bash
-   xattr -cr "/Applications/English Listening Studio.app"
+   xattr -cr "/Applications/RunEar.app"
    ```

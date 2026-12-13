@@ -59,7 +59,10 @@ export const App: React.FC = () => {
             <div className="w-6 h-6 rounded-lg bg-gradient-to-br from-indigo-500 to-sky-400 flex items-center justify-center shadow-sm">
               <Layers className="w-3.5 h-3.5 text-white" />
             </div>
-            <span className="text-xs font-semibold tracking-wide text-slate-200">ELS Studio</span>
+            <div className="flex items-baseline gap-1.5">
+              <span className="text-xs font-bold tracking-wide text-white">RunEar</span>
+              <span className="text-[10px] text-indigo-300/80">润耳</span>
+            </div>
           </div>
         </div>
 

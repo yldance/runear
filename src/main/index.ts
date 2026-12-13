@@ -87,6 +87,18 @@ async function bootstrap(): Promise<void> {
   const dbPath = path.join(userDataDir, 'els.sqlite');
   const audioCacheDir = path.join(userDataDir, 'audio-cache');
 
+  // Seamless one-time migration from legacy "english-listening-studio" userData folder
+  const legacyDir = path.join(app.getPath('appData'), 'english-listening-studio');
+  const legacyDbPath = path.join(legacyDir, 'els.sqlite');
+  if (!fs.existsSync(dbPath) && fs.existsSync(legacyDbPath)) {
+    try {
+      fs.mkdirSync(userDataDir, { recursive: true });
+      fs.copyFileSync(legacyDbPath, dbPath);
+    } catch (err) {
+      console.warn('[Bootstrap] Failed to migrate legacy database:', (err as Error).message);
+    }
+  }
+
   db = await LocalDatabase.open(dbPath);
   seedDatabaseIfEmpty(db);
 

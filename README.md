@@ -1,7 +1,10 @@
-# English Listening Studio (ELS)
+# RunEar（润耳）
 
+> **Listen quietly, run smoothly.（悄悄磨耳，丝滑起飞）**  
 > 一款 **100% 本地运行** 的 macOS 英语听力练习桌面工具，专为 **边办公、边磨耳朵** 场景设计。  
-> 低干扰全局置顶悬浮窗 · 可自由编排的单词播报流水线 · 盲听遮罩 · 全局快捷键 · 高质量语音与离线兜底。
+> 低干扰全局置顶悬浮窗 · 可自由编排的单词播报流水线 · 22,000+ 在线开源词库广场 · 盲听遮罩 · 全局快捷键 · 自然人声与离线兜底。
+
+📖 完整操作说明请查阅：[详细使用文档](docs/user-guide.md)
 
 ---
 
@@ -41,13 +44,13 @@
 ## 快速安装与使用（macOS）
 
 ### 方式一：下载安装包直接安装（推荐，30 秒上手）
-1. 前往本仓库 [Releases 页面](https://github.com/yldance/english-listening-studio/releases) 下载最新安装包：
-   `English-Listening-Studio-v0.2.0-mac-arm64.dmg`（适用于 Apple Silicon M1/M2/M3/M4 Mac）。
-2. 双击打开 `.dmg`，将 **`English Listening Studio.app`** 拖入右侧 **`Applications`（应用程序）** 文件夹。
+1. 前往本仓库 [Releases 页面](https://github.com/yldance/runear/releases) 下载最新安装包：
+   `RunEar-v0.2.0-mac-arm64.dmg`（适用于 Apple Silicon M1/M2/M3/M4 Mac）。
+2. 双击打开 `.dmg`，将 **`RunEar.app`** 拖入右侧 **`Applications`（应用程序）** 文件夹。
 3. **首次打开提示处理**（由于个人开源应用未购买 Apple 开发者公证证书，macOS 首次可能会提示“已损坏”或“无法验证开发者”）：
    在终端执行一次放行命令即可正常双击打开：
    ```bash
-   xattr -cr "/Applications/English Listening Studio.app"
+   xattr -cr "/Applications/RunEar.app"
    ```
    之后即可从「应用程序」、Spotlight 或程序坞直接双击运行，无需再打开终端。
 
@@ -57,8 +60,8 @@
 
 ```bash
 # 1. 克隆仓库
-git clone https://github.com/yldance/english-listening-studio.git
-cd english-listening-studio
+git clone https://github.com/yldance/runear.git
+cd runear
 
 # 2. 安装依赖
 npm install
@@ -119,7 +122,7 @@ mitigate,缓解；减轻,"This helps mitigate the impact.","这有助于缓解�
 ## 技术架构与后续演进
 
 * **技术栈**：Electron + React 19 + TypeScript + Tailwind CSS v4 + 本地 SQLite (`sql.js`) + Vite (`electron-vite`) + Vitest。
-* **本地数据位置**：所有词库、播报模板、进度与音频缓存均保存在本机 `~/Library/Application Support/english-listening-studio/`，无任何云端上传。
+* **本地数据位置**：所有词库、播报模板、进度与音频缓存均保存在本机 `~/Library/Application Support/runear/`，无任何云端上传。
 * **统一抽象设计**：主进程 `PlaybackCoordinator` 统一驱动主控台与悬浮窗，底层已预留 `StudyItem`（支持 `word` 与 `chunk`）和 `media_sources` 表结构。
 * **P1 / P2 演进规划**（详见 [docs/roadmap-ai-and-video-extensions.md](docs/roadmap-ai-and-video-extensions.md)）：
   * **P1**：本地视频/音频精听工作台、波形与 SRT/VTT 字幕同步、连读/弱读 Chunk 切片 A-B 循环（直接复用当前悬浮窗）。

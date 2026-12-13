@@ -7,15 +7,15 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
 
-const APP_NAME = 'English Listening Studio';
-const BUNDLE_ID = 'com.yldance.english-listening-studio';
-const VERSION = pkg.version || '0.1.0';
+const APP_NAME = 'RunEar';
+const BUNDLE_ID = 'com.yldance.runear';
+const VERSION = pkg.version || '0.2.0';
 const ARCH = process.arch === 'arm64' ? 'arm64' : 'x64';
 
 const distDir = path.join(rootDir, 'dist');
 const buildAssetsDir = path.join(rootDir, 'build');
 const appBundlePath = path.join(distDir, `${APP_NAME}.app`);
-const dmgPath = path.join(distDir, `English-Listening-Studio-v${VERSION}-mac-${ARCH}.dmg`);
+const dmgPath = path.join(distDir, `RunEar-v${VERSION}-mac-${ARCH}.dmg`);
 const electronAppSrc = path.join(rootDir, 'node_modules', 'electron', 'dist', 'Electron.app');
 
 function run(cmd, args, opts = {}) {
@@ -103,15 +103,15 @@ function createDmg() {
   fs.writeFileSync(
     path.join(stagingDir, '首次安装说明.txt'),
     [
-      'English Listening Studio (ELS) 安装说明',
-      '======================================',
+      'RunEar（润耳）安装说明 — Listen quietly, run smoothly.',
+      '======================================================',
       '',
-      '1. 将左侧的 "English Listening Studio.app" 拖入右侧的 "Applications" 文件夹。',
+      '1. 将左侧的 "RunEar.app" 拖入右侧的 "Applications" 文件夹。',
       '',
       '2. 若首次打开时 macOS 提示“无法验证开发者”或“应用已损坏”，',
       '   这是因为本开源软件未购买 Apple 付费公证证书。请打开「终端」执行一次放行命令：',
       '',
-      '   xattr -cr "/Applications/English Listening Studio.app"',
+      '   xattr -cr "/Applications/RunEar.app"',
       '',
       '3. 之后即可像普通 macOS 应用一样双击打开，或固定到 Dock 使用！',
       '',

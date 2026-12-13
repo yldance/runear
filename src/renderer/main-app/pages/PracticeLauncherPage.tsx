@@ -255,7 +255,7 @@ export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
         <div className="space-y-1">
           <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-indigo-300 bg-indigo-500/15 px-2.5 py-0.5 rounded-full border border-indigo-400/25">
             <Sparkles className="w-3 h-3" />
-            办公伴随式听力模式
+            Listen quietly, run smoothly · 悄悄磨耳，丝滑起飞
           </div>
           <h2 className="text-lg font-bold text-white">选择词单与播报节奏，一键弹出桌面置顶小窗</h2>
           <p className="text-xs text-slate-400">

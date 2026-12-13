@@ -46,7 +46,7 @@ export class WindowManager {
     this.trayCallbacks = callbacks;
     if (this.tray) return;
     this.tray = new Tray(createTrayIcon());
-    this.tray.setToolTip('English Listening Studio');
+    this.tray.setToolTip('RunEar · 润耳');
     this.tray.on('click', () => {
       callbacks.onToggleFloating();
     });
@@ -82,7 +82,7 @@ export class WindowManager {
       },
       { type: 'separator' },
       {
-        label: '退出 English Listening Studio',
+        label: '退出 RunEar',
         click: () => {
           this.setQuitting(true);
           app.quit();
