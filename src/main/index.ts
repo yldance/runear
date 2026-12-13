@@ -1,7 +1,8 @@
 import fs from 'fs';
 import path from 'path';
 import { Readable } from 'stream';
-import { app, ipcMain, protocol, shell } from 'electron';
+import { app, ipcMain, protocol, session, shell } from 'electron';
+import { HttpsProxyAgent } from 'https-proxy-agent';
 import { IPC_CHANNELS, type VoicePreviewRequest } from '@shared/ipc/channels';
 import type { ListeningSessionConfig, LoopMode, SessionFilter } from '@shared/models/session';
 import type { MasteryStatus, WordItemPayload } from '@shared/models/study-item';
@@ -107,7 +108,23 @@ async function bootstrap(): Promise<void> {
   const settingsRepo = new SettingsRepository(db);
   const initialSettings = settingsRepo.get();
 
-  const audioService = new AudioService(audioCacheDir);
+  const resolveEdgeProxyAgent = async (): Promise<import('http').Agent | undefined> => {
+    try {
+      const proxyStr = await session.defaultSession.resolveProxy('https://speech.platform.bing.com');
+      const match = proxyStr.match(/(?:PROXY|HTTPS)\s+([^;\s]+)/i);
+      if (match?.[1]) {
+        const proxyUrl = match[1].includes('://') ? match[1] : `http://${match[1]}`;
+        return new HttpsProxyAgent(proxyUrl) as unknown as import('http').Agent;
+      }
+    } catch {
+      // Fall back to direct connection
+    }
+    return undefined;
+  };
+
+  const audioService = new AudioService(audioCacheDir, {
+    edgeAgentResolver: resolveEdgeProxyAgent,
+  });
   audioService.updateVoiceSettings(initialSettings.voices);
   registerAudioProtocol(audioService);
 
@@ -284,10 +301,20 @@ async function bootstrap(): Promise<void> {
   ipcMain.handle(IPC_CHANNELS.SETTINGS_GET, () => settingsRepo.get());
   ipcMain.handle(IPC_CHANNELS.SETTINGS_UPDATE, (_e, patch: Partial<AppSettings>) => {
     const next = settingsRepo.update(patch);
-    audioService.updateVoiceSettings(next.voices);
-    windowManager!.setFloatingOpacity(next.floating.opacity);
-    windowManager!.setFloatingAllWorkspaces(next.floating.visibleOnAllWorkspaces);
-    registerShortcutsFromSettings(next);
+    if (patch.voices) {
+      audioService.updateVoiceSettings(next.voices);
+    }
+    if (patch.floating) {
+      if (patch.floating.opacity !== undefined) {
+        windowManager!.setFloatingOpacity(next.floating.opacity);
+      }
+      if (patch.floating.visibleOnAllWorkspaces !== undefined) {
+        windowManager!.setFloatingAllWorkspaces(next.floating.visibleOnAllWorkspaces);
+      }
+    }
+    if (patch.shortcuts) {
+      registerShortcutsFromSettings(next);
+    }
     return next;
   });
   ipcMain.handle(IPC_CHANNELS.STATS_GET_DAILY, () => wordbooks.getDailyStats());

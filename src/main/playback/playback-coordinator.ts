@@ -10,7 +10,7 @@ import {
   type PlaybackSnapshot,
   type PlaybackStatus,
 } from '@shared/models/session';
-import { IPC_CHANNELS, type VoicePreviewRequest } from '@shared/ipc/channels';
+import { IPC_CHANNELS, type VoicePreviewRequest, type VoicePreviewResult } from '@shared/ipc/channels';
 import {
   findVoiceDisplayName,
   OPENAI_PODCAST_VOICES,
@@ -143,7 +143,7 @@ export class PlaybackCoordinator {
     return voices.enUsVoice;
   }
 
-  async previewVoice(req: VoicePreviewRequest): Promise<void> {
+  async previewVoice(req: VoicePreviewRequest): Promise<VoicePreviewResult> {
     this.stopInternal(true);
     const appSettings = this.settings.get();
     this.audioService.updateVoiceSettings(appSettings.voices);
@@ -151,7 +151,11 @@ export class PlaybackCoordinator {
     const previewEpoch = ++this.epoch;
     await this.windowManager.ensureAudioHostReady();
     const resolved = await this.audioService.resolveVoicePreview(req);
-    if (previewEpoch !== this.epoch) return;
+    const voiceName = findVoiceDisplayName(req.voice);
+
+    if (previewEpoch !== this.epoch) {
+      return { source: resolved.source, voiceName };
+    }
 
     await this.windowManager.sendToAudioHost(IPC_CHANNELS.AUDIO_PLAY_SEGMENT, {
       epoch: previewEpoch,
@@ -159,6 +163,8 @@ export class PlaybackCoordinator {
       audioUrl: this.audioService.buildMediaUrl(resolved.fileName),
       playbackRate: 1.0,
     });
+
+    return { source: resolved.source, voiceName };
   }
 
   private emitSnapshot(): void {

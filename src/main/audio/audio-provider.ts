@@ -4,6 +4,7 @@ export interface TtsSynthesisRequest {
   text: string;
   voice: string;
   language: 'en-US' | 'en-GB' | 'zh-CN';
+  gender?: 'male' | 'female';
   rate?: number; // 0.6..1.5
 }
 

@@ -2,16 +2,11 @@ import { execFile } from 'child_process';
 import fs from 'fs';
 import type { TtsAudioProvider, TtsSynthesisRequest } from './audio-provider';
 
-function pickMacVoice(language: 'en-US' | 'en-GB' | 'zh-CN'): string {
-  switch (language) {
-    case 'en-GB':
-      return 'Daniel';
-    case 'zh-CN':
-      return 'Tingting';
-    case 'en-US':
-    default:
-      return 'Samantha';
-  }
+function pickMacVoice(language: 'en-US' | 'en-GB' | 'zh-CN', gender?: 'male' | 'female'): string {
+  if (language === 'zh-CN') return 'Tingting';
+  if (language === 'en-GB') return 'Daniel';
+  // Respect requested gender for en-US offline fallback so male hosts never sound female
+  return gender === 'male' ? 'Daniel' : 'Samantha';
 }
 
 export class MacOsSayProvider implements TtsAudioProvider {
@@ -24,7 +19,7 @@ export class MacOsSayProvider implements TtsAudioProvider {
       throw new Error('macOS native say fallback is only supported on macOS');
     }
 
-    const macVoice = pickMacVoice(request.language);
+    const macVoice = pickMacVoice(request.language, request.gender);
     const tmpPath = `${outputFilePath}.${Date.now()}.tmp.m4a`;
 
     try {

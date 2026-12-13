@@ -157,6 +157,9 @@ export class FloatingOverlayController {
   async show(): Promise<void> {
     const win = await this.waitUntilReady();
     if (!win.isVisible()) {
+      win.setVisibleOnAllWorkspaces(this.visibleOnAllWorkspaces, {
+        visibleOnFullScreen: this.visibleOnAllWorkspaces,
+      });
       // showInactive avoids stealing focus from the user's coding/writing window!
       win.showInactive();
       this.onVisibilityChanged(true);
@@ -202,9 +205,11 @@ export class FloatingOverlayController {
   }
 
   setVisibleOnAllWorkspaces(visible: boolean): void {
+    if (this.visibleOnAllWorkspaces === visible) return;
     this.visibleOnAllWorkspaces = visible;
     const win = this.getWindow();
-    if (win) {
+    // Only update Space flags while visible; calling this on a hidden macOS window can deactivate/hide the Main Window
+    if (win && win.isVisible()) {
       win.setVisibleOnAllWorkspaces(visible, { visibleOnFullScreen: visible });
     }
   }

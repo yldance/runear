@@ -176,7 +176,7 @@ fs.writeFileSync(
   ),
 );
 
-const runtimeDeps = collectRuntimeDeps(['sql.js', 'msedge-tts']);
+const runtimeDeps = collectRuntimeDeps(['sql.js', 'msedge-tts', 'https-proxy-agent']);
 console.log(`    Bundling ${runtimeDeps.length} runtime dependencies...`);
 const targetNodeModules = path.join(appDir, 'node_modules');
 fs.mkdirSync(targetNodeModules, { recursive: true });

@@ -1,6 +1,12 @@
+import type { Agent } from 'http';
 import type { AudioSegment } from '@shared/models/session';
 import type { AudioCacheStats, VoicePreviewRequest } from '@shared/ipc/channels';
-import { DEFAULT_APP_SETTINGS, type VoiceSettings } from '@shared/models/settings';
+import {
+  DEFAULT_APP_SETTINGS,
+  OPENAI_PODCAST_VOICES,
+  US_PODCAST_VOICES,
+  type VoiceSettings,
+} from '@shared/models/settings';
 import type { AudioResolveResult, TtsAudioProvider, TtsSynthesisRequest } from './audio-provider';
 import { AudioCacheStore } from './cache-store';
 import { EdgeTtsProvider } from './edge-tts-provider';
@@ -10,6 +16,17 @@ import { MacOsSayProvider } from './macos-say-provider';
 
 function normalizeRateKey(rate: number | undefined): string {
   return Math.max(0.5, Math.min(2.0, Number((rate ?? 1.0).toFixed(2)))).toFixed(2);
+}
+
+function inferVoiceGender(voiceId: string): 'male' | 'female' {
+  const us = US_PODCAST_VOICES.find((v) => v.id === voiceId);
+  if (us) return us.gender;
+  const oa = OPENAI_PODCAST_VOICES.find((v) => v.id === voiceId);
+  if (oa) return oa.gender;
+  if (/Andrew|Brian|Steffan|Guy|Ryan|Yunxi|Ash|Ballad|Echo|Onyx/i.test(voiceId)) {
+    return 'male';
+  }
+  return 'female';
 }
 
 export class AudioService {
@@ -25,13 +42,14 @@ export class AudioService {
     cacheDir: string,
     providers?: {
       edge?: TtsAudioProvider;
+      edgeAgentResolver?: () => Promise<Agent | undefined>;
       openai?: TtsAudioProvider;
       humanDict?: HumanDictAudioProvider;
       fallback?: TtsAudioProvider;
     },
   ) {
     this.cache = new AudioCacheStore(cacheDir);
-    this.edgeProvider = providers?.edge ?? new EdgeTtsProvider(8000);
+    this.edgeProvider = providers?.edge ?? new EdgeTtsProvider(6000, providers?.edgeAgentResolver);
     this.openAiProvider = providers?.openai ?? new OpenAiTtsProvider(() => this.voiceSettings.openai);
     this.humanDictProvider = providers?.humanDict ?? new HumanDictAudioProvider(4500);
     this.fallbackProvider = providers?.fallback ?? new MacOsSayProvider();
@@ -65,11 +83,13 @@ export class AudioService {
     const text = req.text.trim();
     if (!text) throw new Error('试听文本为空');
 
+    const gender = inferVoiceGender(req.voice);
     if (req.engine === 'openai') {
       return this.resolveViaOpenAi({
         text,
         voice: req.voice,
         language: req.language,
+        gender,
         rate: 1.0,
       });
     }
@@ -78,6 +98,7 @@ export class AudioService {
       text,
       voice: req.voice,
       language: req.language,
+      gender,
       rate: 1.0,
     });
   }
@@ -102,6 +123,7 @@ export class AudioService {
       text: segment.text,
       voice: segment.voice,
       language: segment.language,
+      gender: inferVoiceGender(segment.voice),
       rate: segment.rate,
     };
 
@@ -232,9 +254,10 @@ export class AudioService {
       req.text,
       this.edgeProvider.extension,
     );
+    const genderKey = req.gender ?? inferVoiceGender(req.voice);
     const offlineFileName = this.cache.buildFileName(
       this.fallbackProvider.id,
-      req.language,
+      `${req.language}|${genderKey}`,
       req.text,
       this.fallbackProvider.extension,
     );

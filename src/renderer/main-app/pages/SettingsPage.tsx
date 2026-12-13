@@ -32,7 +32,7 @@ export const SettingsPage: React.FC = () => {
   const [cacheStats, setCacheStats] = useState<AudioCacheStats | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
   const [previewingVoiceId, setPreviewingVoiceId] = useState<string | null>(null);
-  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewStatus, setPreviewStatus] = useState<{ kind: 'ok' | 'fallback' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
     void window.elsApi.settings.get().then(setSettings);
@@ -52,19 +52,39 @@ export const SettingsPage: React.FC = () => {
   };
 
   const handlePreviewVoice = async (engine: TtsEngineKind, profile: VoiceProfile): Promise<void> => {
-    setPreviewError(null);
+    setPreviewStatus(null);
     setPreviewingVoiceId(profile.id);
     try {
-      await window.elsApi.audioHost.previewVoice({
+      const res = await window.elsApi.audioHost.previewVoice({
         engine,
         voice: profile.id,
         language: 'en-US',
         text: profile.sampleSentence,
       });
+      if (res.source === 'macos-say') {
+        setPreviewStatus({
+          kind: 'fallback',
+          text: `当前网络直连微软语音超时，已临时降级为 macOS 离线${profile.gender === 'male' ? '男声 (Daniel)' : '女声 (Samantha)'}试听；可稍后重试、开启系统代理或配置 OpenAI 顶配播客语音。`,
+        });
+      } else {
+        const srcLabel =
+          res.source === 'openai-tts'
+            ? 'OpenAI 顶配播客'
+            : res.source === 'cache'
+              ? '高清本地缓存'
+              : 'Edge 96kbps 高清美音';
+        setPreviewStatus({
+          kind: 'ok',
+          text: `正在播放 ${profile.name}（${profile.style} · ${srcLabel}）`,
+        });
+      }
     } catch (err) {
-      setPreviewError(`试听 ${profile.name} 失败：${(err as Error).message}`);
+      setPreviewStatus({
+        kind: 'error',
+        text: `试听 ${profile.name} 失败：${(err as Error).message}`,
+      });
     } finally {
-      setPreviewingVoiceId(null);
+      setPreviewingVoiceId((cur) => (cur === profile.id ? null : cur));
     }
   };
 
@@ -179,9 +199,17 @@ export const SettingsPage: React.FC = () => {
           </label>
         </div>
 
-        {previewError && (
-          <div className="rounded-xl bg-rose-500/15 border border-rose-500/30 px-3.5 py-2 text-xs text-rose-200">
-            {previewError}
+        {previewStatus && (
+          <div
+            className={`rounded-xl px-3.5 py-2 text-xs border ${
+              previewStatus.kind === 'ok'
+                ? 'bg-emerald-500/12 border-emerald-400/25 text-emerald-200'
+                : previewStatus.kind === 'fallback'
+                  ? 'bg-amber-500/15 border-amber-400/30 text-amber-200'
+                  : 'bg-rose-500/15 border-rose-500/30 text-rose-200'
+            }`}
+          >
+            {previewStatus.text}
           </div>
         )}
 
@@ -345,9 +373,8 @@ export const SettingsPage: React.FC = () => {
                         e.stopPropagation();
                         void handlePreviewVoice(isOpenAi ? 'openai' : 'edge', profile);
                       }}
-                      disabled={previewingVoiceId !== null}
                       title={`试听 ${profile.name}`}
-                      className="shrink-0 flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/8 hover:bg-indigo-500/30 border border-white/10 text-[11px] text-slate-200 transition disabled:opacity-50"
+                      className="shrink-0 flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/8 hover:bg-indigo-500/30 border border-white/10 text-[11px] text-slate-200 transition"
                     >
                       {isPreviewing ? (
                         <Loader2 className="w-3 h-3 animate-spin text-indigo-300" />

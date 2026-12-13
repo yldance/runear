@@ -7,6 +7,7 @@ import type {
 } from '../models/study-item';
 import type { PlaybackScript, PlaybackStep } from '../models/playback-script';
 import type {
+  AudioSourceKind,
   DailyStudyStats,
   ListeningSessionConfig,
   LoopMode,
@@ -103,6 +104,11 @@ export interface VoicePreviewRequest {
   text: string;
 }
 
+export interface VoicePreviewResult {
+  source: Exclude<AudioSourceKind, 'silence'>;
+  voiceName: string;
+}
+
 export interface AudioCacheStats {
   fileCount: number;
   totalBytes: number;
@@ -141,7 +147,7 @@ export interface ElsApi {
     notifyError: (epoch: number, segmentId: string, message: string) => void;
     getCacheStats: () => Promise<AudioCacheStats>;
     clearCache: () => Promise<AudioCacheStats>;
-    previewVoice: (req: VoicePreviewRequest) => Promise<void>;
+    previewVoice: (req: VoicePreviewRequest) => Promise<VoicePreviewResult>;
   };
   wordbooks: {
     list: () => Promise<CollectionWithStats[]>;
