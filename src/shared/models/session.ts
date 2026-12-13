@@ -1,16 +1,19 @@
 import type { MasteryStatus, StudyItem } from './study-item';
 import type { EnglishAccent, WordStepKind } from './playback-script';
 
-export type SessionFilter = 'all' | 'unmastered' | 'hard' | 'starred';
+export type SessionFilter = 'all' | 'unmastered' | 'hard' | 'starred' | 'due';
 
 export type SessionOrder = 'sequential' | 'random';
 
 export type LoopMode = 'once' | 'loop_list' | 'loop_single';
 
+export const ALL_DUE_COLLECTION_ID = '__all_due__';
+
 export interface ListeningSessionConfig {
   collectionId: string;
   filter: SessionFilter;
   batchSize: number | 'all';
+  groupIndex?: number; // 0-based group cursor when order === 'sequential' && batchSize !== 'all'
   order: SessionOrder;
   loopMode: LoopMode;
   repeatPerItem: number; // 1..10
@@ -66,6 +69,10 @@ export interface PlaybackSnapshot {
   currentItem: StudyItem | null;
   currentIndex: number; // 0-based
   queueLength: number;
+  groupIndex: number; // 0-based, -1 if ungrouped
+  totalGroups: number;
+  hasNextGroup: boolean;
+  hasPrevGroup: boolean;
   currentItemRepeat: number; // 1-based
   totalItemRepeats: number;
   activeStepId: string | null;
@@ -91,6 +98,7 @@ export interface DailyStudyStats {
   knownWords: number;
   hardWords: number;
   starredWords: number;
+  dueReviewWords: number;
   streakDays: number;
 }
 

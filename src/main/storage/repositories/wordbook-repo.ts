@@ -9,6 +9,7 @@ import type {
 import type { DailyStudyStats, SessionFilter } from '@shared/models/session';
 import type { CatalogPackMeta, InstallPackResult } from '@shared/models/catalog';
 import { parseWordsInput } from '@shared/engine/word-importer';
+import { computeNextReview, endOfLocalDayMs } from '@shared/engine/srs-scheduler';
 import type { ImportWordsResult } from '@shared/ipc/channels';
 import type { LocalDatabase } from '../database';
 
@@ -21,6 +22,8 @@ interface StudyItemRow {
   is_starred: number;
   listen_count: number;
   hard_count: number;
+  review_stage: number;
+  next_review_at: number | null;
   last_listened_at: number | null;
   sort_order: number;
   created_at: number;
@@ -44,6 +47,8 @@ function rowToStudyItem(row: StudyItemRow): StudyItem {
     isStarred: Boolean(row.is_starred),
     listenCount: row.listen_count,
     hardCount: row.hard_count,
+    reviewStage: Number(row.review_stage ?? 0),
+    nextReviewAt: row.next_review_at ?? null,
     lastListenedAt: row.last_listened_at,
     sortOrder: row.sort_order,
     createdAt: row.created_at,
@@ -55,6 +60,7 @@ export class WordbookRepository {
   constructor(private db: LocalDatabase) {}
 
   listCollections(): CollectionWithStats[] {
+    const todayEnd = endOfLocalDayMs(Date.now());
     const rows = this.db.all<{
       id: string;
       name: string;
@@ -62,24 +68,31 @@ export class WordbookRepository {
       kind: 'wordbook' | 'media_pack';
       source_pack_id: string | null;
       source_pack_version: string | null;
+      current_group_index: number;
       created_at: number;
       updated_at: number;
       total_count: number;
       known_count: number;
       hard_count: number;
       starred_count: number;
-    }>(`
+      due_count: number;
+    }>(
+      `
       SELECT
-        c.id, c.name, c.description, c.kind, c.source_pack_id, c.source_pack_version, c.created_at, c.updated_at,
+        c.id, c.name, c.description, c.kind, c.source_pack_id, c.source_pack_version,
+        c.current_group_index, c.created_at, c.updated_at,
         COUNT(i.id) AS total_count,
         SUM(CASE WHEN i.mastery_status = 'known' THEN 1 ELSE 0 END) AS known_count,
         SUM(CASE WHEN i.mastery_status = 'hard' THEN 1 ELSE 0 END) AS hard_count,
-        SUM(CASE WHEN i.is_starred = 1 THEN 1 ELSE 0 END) AS starred_count
+        SUM(CASE WHEN i.is_starred = 1 THEN 1 ELSE 0 END) AS starred_count,
+        SUM(CASE WHEN i.mastery_status = 'hard' OR (i.next_review_at IS NOT NULL AND i.next_review_at <= ?) THEN 1 ELSE 0 END) AS due_count
       FROM collections c
       LEFT JOIN study_items i ON i.collection_id = c.id
       GROUP BY c.id
       ORDER BY c.created_at ASC
-    `);
+    `,
+      [todayEnd],
+    );
 
     return rows.map((r) => ({
       id: r.id,
@@ -88,12 +101,14 @@ export class WordbookRepository {
       kind: r.kind,
       sourcePackId: r.source_pack_id || undefined,
       sourcePackVersion: r.source_pack_version || undefined,
+      currentGroupIndex: Number(r.current_group_index ?? 0),
       createdAt: r.created_at,
       updatedAt: r.updated_at,
       totalCount: Number(r.total_count ?? 0),
       knownCount: Number(r.known_count ?? 0),
       hardCount: Number(r.hard_count ?? 0),
       starredCount: Number(r.starred_count ?? 0),
+      dueCount: Number(r.due_count ?? 0),
     }));
   }
 
@@ -105,6 +120,7 @@ export class WordbookRepository {
       kind: 'wordbook' | 'media_pack';
       source_pack_id: string | null;
       source_pack_version: string | null;
+      current_group_index: number;
       created_at: number;
       updated_at: number;
     }>('SELECT * FROM collections WHERE id = ?', [id]);
@@ -116,9 +132,19 @@ export class WordbookRepository {
       kind: row.kind,
       sourcePackId: row.source_pack_id || undefined,
       sourcePackVersion: row.source_pack_version || undefined,
+      currentGroupIndex: Number(row.current_group_index ?? 0),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     };
+  }
+
+  setCollectionGroupIndex(collectionId: string, groupIndex: number): void {
+    const safeIndex = Math.max(0, Math.floor(groupIndex || 0));
+    this.db.run('UPDATE collections SET current_group_index = ?, updated_at = ? WHERE id = ?', [
+      safeIndex,
+      Date.now(),
+      collectionId,
+    ]);
   }
 
   getCollectionByPackId(packId: string): StudyCollection | null {
@@ -271,6 +297,7 @@ export class WordbookRepository {
       name: input.name.trim(),
       description: input.description.trim(),
       kind: 'wordbook',
+      currentGroupIndex: 0,
       createdAt: now,
       updatedAt: now,
     };
@@ -297,6 +324,21 @@ export class WordbookRepository {
   }
 
   listItems(collectionId: string, filter: SessionFilter = 'all'): StudyItem[] {
+    if (filter === 'due') {
+      const todayEnd = endOfLocalDayMs(Date.now());
+      const rows = this.db.all<StudyItemRow>(
+        `SELECT * FROM study_items
+         WHERE collection_id = ?
+           AND (mastery_status = 'hard' OR (next_review_at IS NOT NULL AND next_review_at <= ?))
+         ORDER BY
+           CASE WHEN mastery_status = 'hard' THEN 0 ELSE 1 END ASC,
+           COALESCE(next_review_at, 0) ASC,
+           sort_order ASC`,
+        [collectionId, todayEnd],
+      );
+      return rows.map(rowToStudyItem);
+    }
+
     let whereExtra = '';
     if (filter === 'unmastered') whereExtra = "AND mastery_status != 'known'";
     else if (filter === 'hard') whereExtra = "AND mastery_status = 'hard'";
@@ -307,6 +349,20 @@ export class WordbookRepository {
        WHERE collection_id = ? ${whereExtra}
        ORDER BY sort_order ASC, created_at ASC`,
       [collectionId],
+    );
+    return rows.map(rowToStudyItem);
+  }
+
+  listAllDueItems(nowMs: number = Date.now()): StudyItem[] {
+    const todayEnd = endOfLocalDayMs(nowMs);
+    const rows = this.db.all<StudyItemRow>(
+      `SELECT * FROM study_items
+       WHERE mastery_status = 'hard' OR (next_review_at IS NOT NULL AND next_review_at <= ?)
+       ORDER BY
+         CASE WHEN mastery_status = 'hard' THEN 0 ELSE 1 END ASC,
+         COALESCE(next_review_at, 0) ASC,
+         last_listened_at ASC`,
+      [todayEnd],
     );
     return rows.map(rowToStudyItem);
   }
@@ -416,28 +472,53 @@ export class WordbookRepository {
         : existing.hardCount;
     const now = Date.now();
 
+    let nextReviewStage = existing.reviewStage;
+    let nextReviewAt = existing.nextReviewAt;
+    if (patch.masteryStatus === 'hard') {
+      const srs = computeNextReview(existing.reviewStage, existing.nextReviewAt, existing.lastListenedAt, 'hard', now);
+      nextReviewStage = srs.reviewStage;
+      nextReviewAt = srs.nextReviewAt;
+    } else if (patch.masteryStatus === 'known') {
+      const srs = computeNextReview(existing.reviewStage, existing.nextReviewAt, existing.lastListenedAt, 'known', now);
+      nextReviewStage = srs.reviewStage;
+      nextReviewAt = srs.nextReviewAt;
+    }
+
     this.db.run(
       `UPDATE study_items
-       SET mastery_status = ?, is_starred = ?, hard_count = ?, updated_at = ?
+       SET mastery_status = ?, is_starred = ?, hard_count = ?, review_stage = ?, next_review_at = ?, updated_at = ?
        WHERE id = ?`,
-      [nextStatus, nextStarred ? 1 : 0, nextHardCount, now, itemId],
+      [nextStatus, nextStarred ? 1 : 0, nextHardCount, nextReviewStage, nextReviewAt, now, itemId],
     );
 
     return this.getItem(itemId)!;
   }
 
-  recordListen(itemId: string): StudyItem | null {
+  recordListen(itemId: string, nowMs: number = Date.now()): StudyItem | null {
     const existing = this.getItem(itemId);
     if (!existing) return null;
-    const now = Date.now();
+    const now = nowMs;
     const today = formatLocalDate(new Date(now));
     const nextStatus: MasteryStatus = existing.masteryStatus === 'new' ? 'learning' : existing.masteryStatus;
+    const srs = computeNextReview(
+      existing.reviewStage,
+      existing.nextReviewAt,
+      existing.lastListenedAt,
+      'listened',
+      now,
+    );
+
     this.db.transaction(() => {
       this.db.run(
         `UPDATE study_items
-         SET listen_count = listen_count + 1, last_listened_at = ?, mastery_status = ?, updated_at = ?
+         SET listen_count = listen_count + 1,
+             last_listened_at = ?,
+             mastery_status = ?,
+             review_stage = ?,
+             next_review_at = ?,
+             updated_at = ?
          WHERE id = ?`,
-        [now, nextStatus, now, itemId],
+        [now, nextStatus, srs.reviewStage, srs.nextReviewAt, now, itemId],
       );
       this.db.run(
         `INSERT INTO daily_stats (date, listen_count, updated_at)
@@ -449,8 +530,9 @@ export class WordbookRepository {
     return this.getItem(itemId);
   }
 
-  getDailyStats(): DailyStudyStats {
-    const today = formatLocalDate(new Date());
+  getDailyStats(nowMs: number = Date.now()): DailyStudyStats {
+    const today = formatLocalDate(new Date(nowMs));
+    const todayEnd = endOfLocalDayMs(nowMs);
     const todayRow = this.db.get<{ listen_count: number }>(
       'SELECT listen_count FROM daily_stats WHERE date = ?',
       [today],
@@ -460,14 +542,19 @@ export class WordbookRepository {
       known_words: number;
       hard_words: number;
       starred_words: number;
-    }>(`
+      due_words: number;
+    }>(
+      `
       SELECT
         COUNT(*) AS total_words,
         SUM(CASE WHEN mastery_status = 'known' THEN 1 ELSE 0 END) AS known_words,
         SUM(CASE WHEN mastery_status = 'hard' THEN 1 ELSE 0 END) AS hard_words,
-        SUM(CASE WHEN is_starred = 1 THEN 1 ELSE 0 END) AS starred_words
+        SUM(CASE WHEN is_starred = 1 THEN 1 ELSE 0 END) AS starred_words,
+        SUM(CASE WHEN mastery_status = 'hard' OR (next_review_at IS NOT NULL AND next_review_at <= ?) THEN 1 ELSE 0 END) AS due_words
       FROM study_items
-    `);
+    `,
+      [todayEnd],
+    );
 
     const activeDates = this.db
       .all<{ date: string }>('SELECT date FROM daily_stats WHERE listen_count > 0 ORDER BY date DESC LIMIT 60')
@@ -475,8 +562,7 @@ export class WordbookRepository {
     const activeSet = new Set(activeDates);
 
     let streakDays = 0;
-    const cursor = new Date();
-    // If user hasn't listened today yet, still count streak ending yesterday
+    const cursor = new Date(nowMs);
     if (!activeSet.has(formatLocalDate(cursor))) {
       cursor.setDate(cursor.getDate() - 1);
     }
@@ -492,17 +578,30 @@ export class WordbookRepository {
       knownWords: Number(agg?.known_words ?? 0),
       hardWords: Number(agg?.hard_words ?? 0),
       starredWords: Number(agg?.starred_words ?? 0),
+      dueReviewWords: Number(agg?.due_words ?? 0),
       streakDays,
     };
   }
 
   resetCollectionMastery(collectionId: string): void {
     const now = Date.now();
-    this.db.run(
-      `UPDATE study_items
-       SET mastery_status = 'new', listen_count = 0, hard_count = 0, last_listened_at = NULL, updated_at = ?
-       WHERE collection_id = ?`,
-      [now, collectionId],
-    );
+    this.db.transaction(() => {
+      this.db.run(
+        `UPDATE study_items
+         SET mastery_status = 'new',
+             listen_count = 0,
+             hard_count = 0,
+             review_stage = 0,
+             next_review_at = NULL,
+             last_listened_at = NULL,
+             updated_at = ?
+         WHERE collection_id = ?`,
+        [now, collectionId],
+      );
+      this.db.run(
+        'UPDATE collections SET current_group_index = 0, updated_at = ? WHERE id = ?',
+        [now, collectionId],
+      );
+    });
   }
 }

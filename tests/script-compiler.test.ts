@@ -12,6 +12,8 @@ const sampleWord: WordStudyItem = {
   isStarred: false,
   listenCount: 0,
   hardCount: 0,
+  reviewStage: 0,
+  nextReviewAt: null,
   lastListenedAt: null,
   sortOrder: 0,
   createdAt: 1,

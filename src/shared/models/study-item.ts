@@ -38,6 +38,8 @@ export interface StudyItemBase {
   isStarred: boolean;
   listenCount: number;
   hardCount: number;
+  reviewStage: number;
+  nextReviewAt: number | null;
   lastListenedAt: number | null;
   sortOrder: number;
   createdAt: number;
@@ -63,6 +65,7 @@ export interface StudyCollection {
   kind: CollectionKind;
   sourcePackId?: string;
   sourcePackVersion?: string;
+  currentGroupIndex: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -72,6 +75,7 @@ export interface CollectionWithStats extends StudyCollection {
   knownCount: number;
   hardCount: number;
   starredCount: number;
+  dueCount: number;
 }
 
 export function isWordStudyItem(item: StudyItem): item is WordStudyItem {

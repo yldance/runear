@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
+  CalendarClock,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   EyeOff,
   Flame,
   Headphones,
@@ -16,13 +19,15 @@ import {
 import type { CollectionWithStats, StudyItem, WordItemPayload } from '@shared/models/study-item';
 import { isWordStudyItem } from '@shared/models/study-item';
 import { WORD_STEP_META, type PlaybackScript } from '@shared/models/playback-script';
-import type {
-  DailyStudyStats,
-  ListeningSessionConfig,
-  LoopMode,
-  PlaybackSnapshot,
-  SessionFilter,
-  SessionOrder,
+import { formatReviewHint } from '@shared/engine/srs-scheduler';
+import {
+  ALL_DUE_COLLECTION_ID,
+  type DailyStudyStats,
+  type ListeningSessionConfig,
+  type LoopMode,
+  type PlaybackSnapshot,
+  type SessionFilter,
+  type SessionOrder,
 } from '@shared/models/session';
 
 interface PracticeLauncherPageProps {
@@ -36,6 +41,7 @@ interface PracticeLauncherPageProps {
 
 const FILTER_OPTIONS: Array<{ value: SessionFilter; label: string }> = [
   { value: 'all', label: '全部单词' },
+  { value: 'due', label: '今日到期复习' },
   { value: 'unmastered', label: '未掌握' },
   { value: 'hard', label: '模糊 / 难词' },
   { value: 'starred', label: '已收藏' },
@@ -65,6 +71,7 @@ export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
   const [collectionId, setCollectionId] = useState('');
   const [filter, setFilter] = useState<SessionFilter>('all');
   const [batchSize, setBatchSize] = useState<number | 'all'>(20);
+  const [groupIndex, setGroupIndex] = useState(0);
   const [customBatch, setCustomBatch] = useState('15');
   const [useCustomBatch, setUseCustomBatch] = useState(false);
   const [order, setOrder] = useState<SessionOrder>('sequential');
@@ -92,11 +99,17 @@ export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
 
       const last = settings.lastSessionConfig;
       if (cols.length > 0) {
-        const preferredCol =
-          (preferredCollectionId && cols.find((c) => c.id === preferredCollectionId)?.id) ??
-          (last && cols.find((c) => c.id === last.collectionId)?.id) ??
-          cols[0].id;
-        setCollectionId(preferredCol);
+        const byPreferred = preferredCollectionId
+          ? cols.find((c) => c.id === preferredCollectionId)
+          : undefined;
+        const byLast = last ? cols.find((c) => c.id === last.collectionId) : undefined;
+        const preferredCol = byPreferred ?? byLast ?? cols[0];
+        setCollectionId(preferredCol.id);
+        setGroupIndex(
+          last && last.collectionId === preferredCol.id && last.groupIndex !== undefined
+            ? last.groupIndex
+            : preferredCol.currentGroupIndex ?? 0,
+        );
         if (preferredCollectionId && onPreferredCollectionConsumed) {
           onPreferredCollectionConsumed();
         }
@@ -153,8 +166,70 @@ export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
     [scripts, scriptId],
   );
 
-  const previewCount =
-    effectiveBatchSize === 'all' ? items.length : Math.min(items.length, effectiveBatchSize);
+  const numericBatchSize = typeof effectiveBatchSize === 'number' ? effectiveBatchSize : null;
+  const isGroupedMode = order === 'sequential' && numericBatchSize !== null && items.length > 0;
+  const totalGroups = useMemo(() => {
+    if (!isGroupedMode || numericBatchSize === null) return 0;
+    return Math.max(1, Math.ceil(items.length / numericBatchSize));
+  }, [isGroupedMode, items.length, numericBatchSize]);
+
+  const safeGroupIndex = totalGroups > 0 ? Math.max(0, Math.min(totalGroups - 1, groupIndex)) : 0;
+
+  const currentGroupItems = useMemo(() => {
+    if (numericBatchSize === null) return items;
+    if (!isGroupedMode) return items.slice(0, numericBatchSize);
+    const start = safeGroupIndex * numericBatchSize;
+    return items.slice(start, start + numericBatchSize);
+  }, [isGroupedMode, numericBatchSize, items, safeGroupIndex]);
+
+  const groupRangeStart =
+    isGroupedMode && numericBatchSize !== null ? safeGroupIndex * numericBatchSize + 1 : 1;
+  const groupRangeEnd =
+    isGroupedMode && numericBatchSize !== null
+      ? Math.min(items.length, (safeGroupIndex + 1) * numericBatchSize)
+      : currentGroupItems.length;
+
+  const previewCount = currentGroupItems.length;
+
+  const handleSelectCollection = (col: CollectionWithStats): void => {
+    setCollectionId(col.id);
+    setGroupIndex(col.currentGroupIndex ?? 0);
+  };
+
+  const handleChangeGroup = (nextIdx: number): void => {
+    if (totalGroups <= 0) return;
+    const clamped = Math.max(0, Math.min(totalGroups - 1, nextIdx));
+    setGroupIndex(clamped);
+    if (collectionId && filter === 'all') {
+      void window.elsApi.wordbooks.setCurrentGroup(collectionId, clamped);
+    }
+  };
+
+  const handleLaunchDueReview = async (): Promise<void> => {
+    if (!activeScript) return;
+    setErrorMsg(null);
+    setLaunching(true);
+    try {
+      const config: ListeningSessionConfig = {
+        collectionId: ALL_DUE_COLLECTION_ID,
+        filter: 'due',
+        batchSize: 'all',
+        order: 'sequential',
+        loopMode: 'once',
+        repeatPerItem,
+        scriptId: activeScript.id,
+        globalRate,
+        hardWordBoost,
+        blindMode,
+        removeKnownFromLoop,
+      };
+      await window.elsApi.playback.startSession(config, true);
+    } catch (err) {
+      setErrorMsg((err as Error).message || '无法启动今日到期复习');
+    } finally {
+      setLaunching(false);
+    }
+  };
 
   const handleLaunch = async (openFloating: boolean): Promise<void> => {
     if (!collectionId || !activeScript) return;
@@ -165,6 +240,7 @@ export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
         collectionId,
         filter,
         batchSize: effectiveBatchSize,
+        groupIndex: isGroupedMode ? safeGroupIndex : undefined,
         order,
         loopMode,
         repeatPerItem,
@@ -220,19 +296,24 @@ export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
 
           <div className="rounded-xl bg-[#141822] border border-white/8 px-4 py-3 flex items-center gap-3">
             <div className="w-8 h-8 rounded-lg bg-amber-500/15 text-amber-300 flex items-center justify-center shrink-0">
-              <Flame className="w-4 h-4" />
+              <CalendarClock className="w-4 h-4" />
             </div>
             <div className="min-w-0 flex-1">
-              <div className="text-[11px] text-slate-400">模糊待攻克</div>
+              <div className="text-[11px] text-slate-400">今日到期复习</div>
               <div className="flex items-center justify-between gap-2">
-                <span className="text-base font-bold text-white leading-tight">{stats.hardWords}</span>
-                {stats.hardWords > 0 && (
+                <span className="text-base font-bold text-white leading-tight">
+                  {stats.dueReviewWords}
+                </span>
+                {stats.dueReviewWords > 0 ? (
                   <button
-                    onClick={() => setFilter('hard')}
-                    className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 transition"
+                    disabled={launching}
+                    onClick={() => void handleLaunchDueReview()}
+                    className="text-[10px] px-2 py-0.5 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold transition"
                   >
-                    筛出复习
+                    立即复习
                   </button>
+                ) : (
+                  <span className="text-[10px] text-emerald-300">已清零 ✓</span>
                 )}
               </div>
             </div>
@@ -270,7 +351,9 @@ export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
             className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 disabled:opacity-45 disabled:cursor-not-allowed text-white text-sm font-semibold shadow-lg shadow-indigo-500/25 transition"
           >
             <PictureInPicture2 className="w-4 h-4" />
-            启动悬浮窗开始听 ({previewCount} 词)
+            {isGroupedMode
+              ? `听第 ${safeGroupIndex + 1} 组 (${previewCount} 词)`
+              : `启动悬浮窗开始听 (${previewCount} 词)`}
           </button>
           <button
             disabled={launching || previewCount === 0}
@@ -322,20 +405,27 @@ export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
                 return (
                   <button
                     key={col.id}
-                    onClick={() => setCollectionId(col.id)}
+                    onClick={() => handleSelectCollection(col)}
                     className={`text-left p-3.5 rounded-xl border transition ${
                       selected
                         ? 'bg-indigo-500/15 border-indigo-400/45 shadow-sm'
                         : 'bg-white/3 border-white/8 hover:bg-white/6'
                     }`}
                   >
-                    <div className="text-sm font-semibold text-slate-100 truncate">{col.name}</div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-semibold text-slate-100 truncate">{col.name}</span>
+                      {col.dueCount > 0 && (
+                        <span className="shrink-0 text-[10px] px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 border border-amber-400/25">
+                          到期 {col.dueCount}
+                        </span>
+                      )}
+                    </div>
                     <div className="mt-1.5 flex items-center gap-2 text-[11px] text-slate-400">
                       <span>共 {col.totalCount} 词</span>
                       <span>·</span>
                       <span className="text-emerald-300/90">熟 {col.knownCount}</span>
                       <span>·</span>
-                      <span className="text-amber-300/90">模糊 {col.hardCount}</span>
+                      <span className="text-indigo-300/90">第 {(col.currentGroupIndex ?? 0) + 1} 组</span>
                     </div>
                   </button>
                 );
@@ -364,7 +454,50 @@ export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
 
           {/* 2. Batch, Repeat & Loop Controls */}
           <section className="rounded-2xl bg-[#141822] border border-white/8 p-5 space-y-4">
-            <h3 className="text-sm font-semibold text-white">2. 抽取数量与循环策略</h3>
+            <h3 className="text-sm font-semibold text-white">2. 词书分组与循环策略</h3>
+
+            {/* Group Navigation Stepper (when sequential + bounded batchSize) */}
+            {isGroupedMode && (
+              <div className="rounded-xl bg-indigo-500/10 border border-indigo-400/25 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <button
+                    disabled={safeGroupIndex <= 0}
+                    onClick={() => handleChangeGroup(safeGroupIndex - 1)}
+                    className="px-2 py-1 rounded-lg bg-white/8 hover:bg-white/15 disabled:opacity-30 text-xs text-slate-100 flex items-center gap-0.5 transition"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" /> 上一组
+                  </button>
+
+                  <select
+                    value={safeGroupIndex}
+                    onChange={(e) => handleChangeGroup(Number(e.target.value))}
+                    className="rounded-lg bg-black/35 border border-white/15 px-2.5 py-1 text-xs font-semibold text-white focus:outline-none focus:border-indigo-400"
+                  >
+                    {Array.from({ length: totalGroups }, (_, idx) => {
+                      const s = idx * (effectiveBatchSize as number) + 1;
+                      const e = Math.min(items.length, (idx + 1) * (effectiveBatchSize as number));
+                      return (
+                        <option key={idx} value={idx} className="bg-slate-900">
+                          第 {idx + 1} / {totalGroups} 组（第 {s}–{e} 词）
+                        </option>
+                      );
+                    })}
+                  </select>
+
+                  <button
+                    disabled={safeGroupIndex + 1 >= totalGroups}
+                    onClick={() => handleChangeGroup(safeGroupIndex + 1)}
+                    className="px-2 py-1 rounded-lg bg-indigo-500 hover:bg-indigo-400 disabled:opacity-30 text-xs font-semibold text-white flex items-center gap-0.5 transition"
+                  >
+                    下一组 <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <span className="text-[11px] text-indigo-200/80">
+                  已自动记住本词书进度
+                </span>
+              </div>
+            )}
 
             {/* Batch size */}
             <div className="space-y-2">
@@ -603,18 +736,23 @@ export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
           {/* Queue Preview */}
           <section className="rounded-2xl bg-[#141822] border border-white/8 p-5 space-y-3">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-white">待练词汇预览</h3>
-              <span className="text-xs text-slate-400">显示前 8 个</span>
+              <h3 className="text-sm font-semibold text-white">
+                {isGroupedMode
+                  ? `第 ${safeGroupIndex + 1} 组词汇预览（${groupRangeStart}–${groupRangeEnd}）`
+                  : '待练词汇预览'}
+              </h3>
+              <span className="text-xs text-slate-400">共 {currentGroupItems.length} 词</span>
             </div>
 
-            {items.length === 0 ? (
+            {currentGroupItems.length === 0 ? (
               <div className="py-6 text-center text-xs text-slate-500">
-                当前筛选下暂无单词，可切换筛选条件或去词库导入。
+                当前筛选下暂无单词，可切换筛选条件或去词库广场下载。
               </div>
             ) : (
               <div className="divide-y divide-white/6 max-h-[240px] overflow-y-auto pr-1">
-                {items.slice(0, 8).map((item) => {
+                {currentGroupItems.slice(0, 12).map((item) => {
                   if (!isWordStudyItem(item)) return null;
+                  const reviewHint = formatReviewHint(item.masteryStatus, item.nextReviewAt);
                   return (
                     <div key={item.id} className="py-2 flex items-center justify-between gap-3">
                       <div className="min-w-0">
@@ -633,9 +771,15 @@ export const PracticeLauncherPage: React.FC<PracticeLauncherPageProps> = ({
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
-                        {item.masteryStatus === 'hard' && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300">
-                            模糊
+                        {reviewHint && (
+                          <span
+                            className={`text-[10px] px-1.5 py-0.5 rounded ${
+                              reviewHint === '今日到期' || reviewHint === '待攻克'
+                                ? 'bg-amber-500/20 text-amber-300'
+                                : 'bg-white/6 text-slate-400'
+                            }`}
+                          >
+                            {reviewHint}
                           </span>
                         )}
                         {item.masteryStatus === 'known' && (

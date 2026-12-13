@@ -172,6 +172,8 @@ async function bootstrap(): Promise<void> {
   ipcMain.handle(IPC_CHANNELS.PLAYBACK_STOP, () => coordinator!.stop());
   ipcMain.handle(IPC_CHANNELS.PLAYBACK_NEXT, () => coordinator!.next());
   ipcMain.handle(IPC_CHANNELS.PLAYBACK_PREV, () => coordinator!.prev());
+  ipcMain.handle(IPC_CHANNELS.PLAYBACK_NEXT_GROUP, () => coordinator!.nextGroup());
+  ipcMain.handle(IPC_CHANNELS.PLAYBACK_PREV_GROUP, () => coordinator!.prevGroup());
   ipcMain.handle(IPC_CHANNELS.PLAYBACK_REPLAY_ITEM, () => coordinator!.replayItem());
   ipcMain.handle(IPC_CHANNELS.PLAYBACK_SET_LOOP_MODE, (_e, mode: LoopMode) =>
     coordinator!.setLoopMode(mode),
@@ -216,6 +218,9 @@ async function bootstrap(): Promise<void> {
       wordbooks.updateCollection(id, patch),
   );
   ipcMain.handle(IPC_CHANNELS.WORDBOOK_DELETE, (_e, id: string) => wordbooks.deleteCollection(id));
+  ipcMain.handle(IPC_CHANNELS.WORDBOOK_SET_GROUP, (_e, collectionId: string, groupIndex: number) =>
+    wordbooks.setCollectionGroupIndex(collectionId, groupIndex),
+  );
   ipcMain.handle(IPC_CHANNELS.ITEM_LIST, (_e, collectionId: string, filter?: SessionFilter) =>
     wordbooks.listItems(collectionId, filter),
   );

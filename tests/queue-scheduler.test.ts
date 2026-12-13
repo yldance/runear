@@ -11,6 +11,8 @@ function makeWord(id: string): WordStudyItem {
     isStarred: false,
     listenCount: 0,
     hardCount: 0,
+    reviewStage: 0,
+    nextReviewAt: null,
     lastListenedAt: null,
     sortOrder: 0,
     createdAt: 1,
@@ -101,5 +103,30 @@ describe('QueueScheduler', () => {
     const next = scheduler.removeItemFromQueue('1');
     expect(next?.id).toBe('2');
     expect(scheduler.getState().items.map((i) => i.id)).toEqual(['2', '3', '4']);
+  });
+
+  it('slices sequential items cleanly by groupIndex and clamps out-of-range groupIndex', () => {
+    const items = [makeWord('1'), makeWord('2'), makeWord('3'), makeWord('4'), makeWord('5')];
+    const g2 = new QueueScheduler(items, {
+      batchSize: 2,
+      groupIndex: 1,
+      order: 'sequential',
+      loopMode: 'once',
+      repeatPerItem: 1,
+      hardWordBoost: false,
+      removeKnownFromLoop: false,
+    });
+    expect(g2.getState().items.map((i) => i.id)).toEqual(['3', '4']);
+
+    const gLast = new QueueScheduler(items, {
+      batchSize: 2,
+      groupIndex: 99,
+      order: 'sequential',
+      loopMode: 'once',
+      repeatPerItem: 1,
+      hardWordBoost: false,
+      removeKnownFromLoop: false,
+    });
+    expect(gLast.getState().items.map((i) => i.id)).toEqual(['5']);
   });
 });

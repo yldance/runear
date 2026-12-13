@@ -33,6 +33,8 @@ const api: ElsApi = {
     stop: () => ipcRenderer.invoke(IPC_CHANNELS.PLAYBACK_STOP),
     next: () => ipcRenderer.invoke(IPC_CHANNELS.PLAYBACK_NEXT),
     prev: () => ipcRenderer.invoke(IPC_CHANNELS.PLAYBACK_PREV),
+    nextGroup: () => ipcRenderer.invoke(IPC_CHANNELS.PLAYBACK_NEXT_GROUP),
+    prevGroup: () => ipcRenderer.invoke(IPC_CHANNELS.PLAYBACK_PREV_GROUP),
     replayItem: () => ipcRenderer.invoke(IPC_CHANNELS.PLAYBACK_REPLAY_ITEM),
     setLoopMode: (mode) => ipcRenderer.invoke(IPC_CHANNELS.PLAYBACK_SET_LOOP_MODE, mode),
     setRate: (rate) => ipcRenderer.invoke(IPC_CHANNELS.PLAYBACK_SET_RATE, rate),
@@ -62,6 +64,8 @@ const api: ElsApi = {
     create: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORDBOOK_CREATE, input),
     update: (id, patch) => ipcRenderer.invoke(IPC_CHANNELS.WORDBOOK_UPDATE, id, patch),
     delete: (id) => ipcRenderer.invoke(IPC_CHANNELS.WORDBOOK_DELETE, id),
+    setCurrentGroup: (collectionId, groupIndex) =>
+      ipcRenderer.invoke(IPC_CHANNELS.WORDBOOK_SET_GROUP, collectionId, groupIndex),
     listItems: (collectionId, filter) =>
       ipcRenderer.invoke(IPC_CHANNELS.ITEM_LIST, collectionId, filter),
     createWord: (collectionId, payload) =>

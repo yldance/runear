@@ -131,6 +131,18 @@ export class LocalDatabase {
     if (!colNames.has('source_pack_version')) {
       this.db.run('ALTER TABLE collections ADD COLUMN source_pack_version TEXT');
     }
+    if (!colNames.has('current_group_index')) {
+      this.db.run('ALTER TABLE collections ADD COLUMN current_group_index INTEGER NOT NULL DEFAULT 0');
+    }
+
+    const itemInfo = this.all<{ name: string }>('PRAGMA table_info(study_items)');
+    const itemNames = new Set(itemInfo.map((c) => c.name));
+    if (!itemNames.has('review_stage')) {
+      this.db.run('ALTER TABLE study_items ADD COLUMN review_stage INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!itemNames.has('next_review_at')) {
+      this.db.run('ALTER TABLE study_items ADD COLUMN next_review_at INTEGER');
+    }
   }
 
   run(sql: string, params: unknown[] = []): void {

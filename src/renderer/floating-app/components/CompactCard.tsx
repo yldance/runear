@@ -89,7 +89,7 @@ export const CompactCard: React.FC<CompactCardProps> = ({
           )}
           <span className="text-[11px] font-medium text-slate-300 truncate">
             {snapshot && snapshot.queueLength > 0
-              ? `${snapshot.currentIndex + 1}/${snapshot.queueLength} · 第${snapshot.currentItemRepeat}/${snapshot.totalItemRepeats}遍`
+              ? `${snapshot.totalGroups > 1 ? `第${snapshot.groupIndex + 1}组 · ` : ''}${snapshot.currentIndex + 1}/${snapshot.queueLength} · 第${snapshot.currentItemRepeat}/${snapshot.totalItemRepeats}遍`
               : '未开始练习'}
           </span>
           {badge && (
@@ -225,15 +225,28 @@ export const CompactCard: React.FC<CompactCardProps> = ({
         ) : (
           <div className="flex-1 flex flex-col items-center justify-center text-center gap-2">
             <span className="text-xs text-slate-400">
-              {snapshot?.status === 'finished' ? '本轮听力练习已完成' : '准备好开始磨耳朵了吗？'}
+              {snapshot?.status === 'finished'
+                ? snapshot.totalGroups > 1
+                  ? `第 ${snapshot.groupIndex + 1} 组练习已完成！`
+                  : '本轮听力练习已完成！'
+                : '准备好开始磨耳朵了吗？'}
             </span>
             <div className="flex items-center gap-2">
-              <button
-                onClick={() => void window.elsApi.playback.quickResumeLast(true)}
-                className="text-xs px-3.5 py-1.5 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white font-semibold transition shadow-sm"
-              >
-                一键继续上次练习
-              </button>
+              {snapshot?.status === 'finished' && snapshot.hasNextGroup ? (
+                <button
+                  onClick={() => void window.elsApi.playback.nextGroup()}
+                  className="text-xs px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold transition shadow-sm"
+                >
+                  下一组（第 {snapshot.groupIndex + 2} 组）→
+                </button>
+              ) : (
+                <button
+                  onClick={() => void window.elsApi.playback.quickResumeLast(true)}
+                  className="text-xs px-3.5 py-1.5 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white font-semibold transition shadow-sm"
+                >
+                  一键继续上次练习
+                </button>
+              )}
               <button
                 onClick={() => void window.elsApi.window.showMain()}
                 className="text-xs px-3 py-1.5 rounded-lg bg-white/8 hover:bg-white/12 text-slate-200 border border-white/10 transition"

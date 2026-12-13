@@ -34,7 +34,7 @@ export class QueueScheduler {
     sourceItems: StudyItem[],
     config: Pick<
       ListeningSessionConfig,
-      'batchSize' | 'order' | 'loopMode' | 'repeatPerItem' | 'hardWordBoost' | 'removeKnownFromLoop'
+      'batchSize' | 'groupIndex' | 'order' | 'loopMode' | 'repeatPerItem' | 'hardWordBoost' | 'removeKnownFromLoop'
     >,
     rng: () => number = Math.random,
   ) {
@@ -47,9 +47,14 @@ export class QueueScheduler {
     let selected = [...sourceItems];
     if (config.order === 'random') {
       selected = shuffleArray(selected, this.rng);
-    }
-    if (config.batchSize !== 'all' && config.batchSize > 0) {
-      selected = selected.slice(0, config.batchSize);
+      if (config.batchSize !== 'all' && config.batchSize > 0) {
+        selected = selected.slice(0, config.batchSize);
+      }
+    } else if (config.batchSize !== 'all' && config.batchSize > 0) {
+      const totalGroups = Math.max(1, Math.ceil(selected.length / config.batchSize));
+      const safeGroup = Math.max(0, Math.min(totalGroups - 1, Math.floor(config.groupIndex ?? 0)));
+      const start = safeGroup * config.batchSize;
+      selected = selected.slice(start, start + config.batchSize);
     }
 
     this.items = selected;

@@ -29,6 +29,8 @@ export const IPC_CHANNELS = {
   PLAYBACK_STOP: 'playback:stop',
   PLAYBACK_NEXT: 'playback:next',
   PLAYBACK_PREV: 'playback:prev',
+  PLAYBACK_NEXT_GROUP: 'playback:next-group',
+  PLAYBACK_PREV_GROUP: 'playback:prev-group',
   PLAYBACK_REPLAY_ITEM: 'playback:replay-item',
   PLAYBACK_SET_LOOP_MODE: 'playback:set-loop-mode',
   PLAYBACK_SET_RATE: 'playback:set-rate',
@@ -54,6 +56,7 @@ export const IPC_CHANNELS = {
   WORDBOOK_CREATE: 'wordbook:create',
   WORDBOOK_UPDATE: 'wordbook:update',
   WORDBOOK_DELETE: 'wordbook:delete',
+  WORDBOOK_SET_GROUP: 'wordbook:set-group',
   ITEM_LIST: 'item:list',
   ITEM_CREATE: 'item:create',
   ITEM_UPDATE: 'item:update',
@@ -118,6 +121,8 @@ export interface ElsApi {
     stop: () => Promise<void>;
     next: () => Promise<void>;
     prev: () => Promise<void>;
+    nextGroup: () => Promise<PlaybackSnapshot | null>;
+    prevGroup: () => Promise<PlaybackSnapshot | null>;
     replayItem: () => Promise<void>;
     setLoopMode: (mode: LoopMode) => Promise<void>;
     setRate: (rate: number) => Promise<void>;
@@ -143,6 +148,7 @@ export interface ElsApi {
     create: (input: { name: string; description: string }) => Promise<StudyCollection>;
     update: (id: string, patch: { name?: string; description?: string }) => Promise<StudyCollection>;
     delete: (id: string) => Promise<void>;
+    setCurrentGroup: (collectionId: string, groupIndex: number) => Promise<void>;
     listItems: (collectionId: string, filter?: SessionFilter) => Promise<StudyItem[]>;
     createWord: (collectionId: string, payload: WordItemPayload) => Promise<StudyItem>;
     updateWord: (itemId: string, payload: WordItemPayload) => Promise<StudyItem>;

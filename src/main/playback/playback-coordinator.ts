@@ -1,13 +1,14 @@
 import type { MasteryStatus, StudyItem, WordItemPayload } from '@shared/models/study-item';
 import { WORD_STEP_META, type PlaybackScript, type PlaybackStep } from '@shared/models/playback-script';
-import type {
-  ActiveStepSummary,
-  AudioSegment,
-  AudioSourceKind,
-  ListeningSessionConfig,
-  LoopMode,
-  PlaybackSnapshot,
-  PlaybackStatus,
+import {
+  ALL_DUE_COLLECTION_ID,
+  type ActiveStepSummary,
+  type AudioSegment,
+  type AudioSourceKind,
+  type ListeningSessionConfig,
+  type LoopMode,
+  type PlaybackSnapshot,
+  type PlaybackStatus,
 } from '@shared/models/session';
 import { IPC_CHANNELS, type VoicePreviewRequest } from '@shared/ipc/channels';
 import {
@@ -53,6 +54,8 @@ export class PlaybackCoordinator {
   private activeHostName = '';
   private lastError: string | null = null;
   private hostRotationCursor = 0;
+  private activeGroupIndex = -1;
+  private activeTotalGroups = 0;
 
   private silenceTimer: NodeJS.Timeout | null = null;
   private silenceDeadline = 0;
@@ -102,6 +105,10 @@ export class PlaybackCoordinator {
       currentItem,
       currentIndex: queueState?.currentIndex ?? 0,
       queueLength: queueState?.items.length ?? 0,
+      groupIndex: this.activeGroupIndex,
+      totalGroups: this.activeTotalGroups,
+      hasNextGroup: this.activeGroupIndex >= 0 && this.activeGroupIndex + 1 < this.activeTotalGroups,
+      hasPrevGroup: this.activeGroupIndex > 0,
       currentItemRepeat: queueState?.currentItemRepeat ?? 1,
       totalItemRepeats: queueState?.totalItemRepeats ?? 1,
       activeStepId: activeSeg?.stepId ?? null,
@@ -173,14 +180,25 @@ export class PlaybackCoordinator {
   async startSession(config: ListeningSessionConfig, openFloating = true): Promise<PlaybackSnapshot> {
     this.stopInternal(false);
 
-    const collection = this.wordbooks.getCollection(config.collectionId);
-    if (!collection) {
-      throw new Error('找不到所选词库');
-    }
+    const isGlobalDue = config.collectionId === ALL_DUE_COLLECTION_ID;
+    let collectionName = '今日到期复习';
+    let items: StudyItem[];
 
-    const items = this.wordbooks.listItems(config.collectionId, config.filter);
-    if (items.length === 0) {
-      throw new Error('当前筛选条件下没有可练习的单词');
+    if (isGlobalDue) {
+      items = this.wordbooks.listAllDueItems();
+      if (items.length === 0) {
+        throw new Error('太棒了！今日到期复习词汇已全部清零');
+      }
+    } else {
+      const collection = this.wordbooks.getCollection(config.collectionId);
+      if (!collection) {
+        throw new Error('找不到所选词库');
+      }
+      collectionName = collection.name;
+      items = this.wordbooks.listItems(config.collectionId, config.filter);
+      if (items.length === 0) {
+        throw new Error('当前筛选条件下没有可练习的单词');
+      }
     }
 
     const script = this.scripts.get(config.scriptId) ?? this.scripts.list()[0];
@@ -188,19 +206,39 @@ export class PlaybackCoordinator {
       throw new Error('找不到可用的播报模板');
     }
 
+    let safeGroupIndex = -1;
+    let totalGroups = 0;
+    if (config.order === 'sequential' && config.batchSize !== 'all' && config.batchSize > 0) {
+      totalGroups = Math.max(1, Math.ceil(items.length / config.batchSize));
+      safeGroupIndex = Math.max(0, Math.min(totalGroups - 1, Math.floor(config.groupIndex ?? 0)));
+    }
+
+    const normalizedConfig: ListeningSessionConfig = {
+      ...config,
+      scriptId: script.id,
+      groupIndex: safeGroupIndex >= 0 ? safeGroupIndex : undefined,
+    };
+
     this.isPreview = false;
-    this.sessionConfig = { ...config, scriptId: script.id };
-    this.collectionName = collection.name;
+    this.sessionConfig = normalizedConfig;
+    this.collectionName = collectionName;
     this.activeScript = script;
+    this.activeGroupIndex = safeGroupIndex;
+    this.activeTotalGroups = totalGroups;
     this.globalRate = config.globalRate || 1.0;
     this.loopMode = config.loopMode;
     this.blindMode = config.blindMode;
     this.isBlindTemporarilyRevealed = false;
     this.lastError = null;
-    this.scheduler = new QueueScheduler(items, config);
+    this.scheduler = new QueueScheduler(items, normalizedConfig);
 
-    // Remember user's last practice config for 1-click resume
-    this.settings.update({ lastSessionConfig: this.sessionConfig });
+    // Remember user's last practice config & per-collection group cursor
+    if (!isGlobalDue) {
+      this.settings.update({ lastSessionConfig: normalizedConfig });
+      if (safeGroupIndex >= 0 && config.filter === 'all') {
+        this.wordbooks.setCollectionGroupIndex(config.collectionId, safeGroupIndex);
+      }
+    }
 
     if (openFloating) {
       await this.windowManager.showFloating();
@@ -210,6 +248,23 @@ export class PlaybackCoordinator {
 
     await this.playCurrentItemFromStart();
     return this.getSnapshot();
+  }
+
+  async nextGroup(): Promise<PlaybackSnapshot | null> {
+    if (!this.sessionConfig || this.activeGroupIndex < 0) return null;
+    if (this.activeGroupIndex + 1 >= this.activeTotalGroups) return null;
+    return this.startSession(
+      { ...this.sessionConfig, groupIndex: this.activeGroupIndex + 1 },
+      false,
+    );
+  }
+
+  async prevGroup(): Promise<PlaybackSnapshot | null> {
+    if (!this.sessionConfig || this.activeGroupIndex <= 0) return null;
+    return this.startSession(
+      { ...this.sessionConfig, groupIndex: this.activeGroupIndex - 1 },
+      false,
+    );
   }
 
   async quickResumeLast(openFloating = true): Promise<PlaybackSnapshot> {
@@ -238,6 +293,7 @@ export class PlaybackCoordinator {
       collectionId: targetCol.id,
       filter,
       batchSize: saved?.batchSize ?? appSettings.defaultBatchSize,
+      groupIndex: saved?.groupIndex ?? targetCol.currentGroupIndex,
       order: saved?.order ?? 'sequential',
       loopMode: saved?.loopMode ?? 'loop_list',
       repeatPerItem: saved?.repeatPerItem ?? appSettings.defaultRepeatPerItem,
@@ -275,6 +331,8 @@ export class PlaybackCoordinator {
       isStarred: false,
       listenCount: 0,
       hardCount: 0,
+      reviewStage: 0,
+      nextReviewAt: null,
       lastListenedAt: null,
       sortOrder: 0,
       createdAt: now,

@@ -5,11 +5,11 @@ import type { FloatingMode, FloatingWindowSettings } from '@shared/models/settin
 const FLOATING_SIZES: Record<FloatingMode, { base: [number, number]; popover: [number, number] }> = {
   pill: {
     base: [364, 54],
-    popover: [364, 304],
+    popover: [364, 344],
   },
   card: {
     base: [392, 196],
-    popover: [392, 416],
+    popover: [392, 456],
   },
 };
 

@@ -25,6 +25,29 @@ export const MiniSettingsPopover: React.FC<MiniSettingsPopoverProps> = ({
 }) => {
   return (
     <div className="px-3.5 py-2.5 border-t border-white/10 bg-[#0b0e16]/95 space-y-2.5 text-xs">
+      {/* Group Switcher (when in grouped sequential mode) */}
+      {snapshot.totalGroups > 1 && (
+        <div className="flex items-center justify-between gap-2 pb-1 border-b border-white/8">
+          <button
+            disabled={!snapshot.hasPrevGroup}
+            onClick={() => void window.elsApi.playback.prevGroup()}
+            className="px-2 py-1 rounded-lg bg-white/6 hover:bg-white/12 disabled:opacity-30 text-[11px] text-slate-200 transition"
+          >
+            ← 上一组
+          </button>
+          <span className="text-[11px] font-semibold text-indigo-200">
+            第 {snapshot.groupIndex + 1} / {snapshot.totalGroups} 组
+          </span>
+          <button
+            disabled={!snapshot.hasNextGroup}
+            onClick={() => void window.elsApi.playback.nextGroup()}
+            className="px-2 py-1 rounded-lg bg-indigo-500/25 hover:bg-indigo-500/40 disabled:opacity-30 text-[11px] font-medium text-indigo-100 border border-indigo-400/30 transition"
+          >
+            下一组 →
+          </button>
+        </div>
+      )}
+
       {/* Script Preset Switcher */}
       <div className="space-y-1">
         <div className="flex items-center justify-between text-[11px] text-slate-400">
