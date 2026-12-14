@@ -1,7 +1,7 @@
 import { isChunkStudyItem, isWordStudyItem, type ChunkStudyItem, type StudyItem } from '../models/study-item';
 import { ALL_STEP_META, WORD_STEP_META, type EnglishAccent, type PlaybackScript, type PlaybackStep } from '../models/playback-script';
 import type { AudioSegment } from '../models/session';
-import type { VoiceSettings } from '../models/settings';
+import { resolveChineseVoiceId, type VoiceSettings } from '../models/settings';
 
 function clampRate(rate: number): number {
   return Math.max(0.5, Math.min(2.0, Number(rate.toFixed(2))));
@@ -91,12 +91,13 @@ function resolveWordStepContent(
     case 'meaning_zh': {
       const text = payload.meaningZh.trim();
       if (!text) return null;
+      const activeEnVoice = usVoiceOverride || (voices.engine === 'kokoro' ? voices.kokoroVoice : voices.enUsVoice);
       return {
         text,
         displayText: payload.partOfSpeech ? `${payload.partOfSpeech} ${text}` : text,
         stepLabel: '中文释义',
         language: 'zh-CN',
-        voice: voices.zhCnVoice,
+        voice: resolveChineseVoiceId(voices.zhCnVoice, activeEnVoice),
       };
     }
     case 'meaning_en': {
@@ -128,12 +129,13 @@ function resolveWordStepContent(
     case 'example_zh': {
       const text = payload.exampleZh?.trim() ?? '';
       if (!text) return null;
+      const activeEnVoice = usVoiceOverride || (voices.engine === 'kokoro' ? voices.kokoroVoice : voices.enUsVoice);
       return {
         text,
         displayText: text,
         stepLabel: '例句翻译',
         language: 'zh-CN',
-        voice: voices.zhCnVoice,
+        voice: resolveChineseVoiceId(voices.zhCnVoice, activeEnVoice),
       };
     }
     case 'pause':
@@ -228,7 +230,10 @@ function compileChunkStudyItem(
           displayText: zh,
           text: zh,
           language: 'zh-CN',
-          voice: voices.zhCnVoice,
+          voice: resolveChineseVoiceId(
+            voices.zhCnVoice,
+            voices.engine === 'kokoro' ? voices.kokoroVoice : voices.enUsVoice,
+          ),
           rate: effectiveRate,
           repeatIndex: r,
           repeatTotal,

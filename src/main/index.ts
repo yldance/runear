@@ -413,6 +413,10 @@ async function bootstrap(): Promise<void> {
   ipcMain.handle(IPC_CHANNELS.WINDOW_SHOW_MAIN, () => {
     windowManager!.showMainWindow();
   });
+  ipcMain.handle(IPC_CHANNELS.WINDOW_QUIT_APP, () => {
+    windowManager?.setQuitting(true);
+    app.quit();
+  });
 
   // --- Settings & Stats IPC ---
   ipcMain.handle(IPC_CHANNELS.SETTINGS_GET, () => settingsRepo.get());

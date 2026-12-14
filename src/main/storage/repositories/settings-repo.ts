@@ -44,6 +44,12 @@ export class SettingsRepository {
           mergedVoices.preferHumanWordAudio = false;
         }
       }
+      // Seamless one-time upgrade of legacy hardcoded 'zh-CN-XiaoxiaoNeural' default to 'auto'
+      // so male English hosts (e.g. Michael/Fenrir) automatically pair with natural male Chinese (云希).
+      const rawVoices = saved.voices as Record<string, unknown> | undefined;
+      if (!rawVoices?.zhAutoMigrated && mergedVoices.zhCnVoice === 'zh-CN-XiaoxiaoNeural') {
+        mergedVoices.zhCnVoice = 'auto';
+      }
       const mergedMedia = {
         ...DEFAULT_APP_SETTINGS.media,
         ...(saved.media ?? {}),
@@ -99,11 +105,18 @@ export class SettingsRepository {
     };
 
     const now = Date.now();
+    const persisted = {
+      ...merged,
+      voices: {
+        ...merged.voices,
+        zhAutoMigrated: true,
+      },
+    };
     this.db.run(
       `INSERT INTO settings (key, value_json, updated_at)
        VALUES (?, ?, ?)
        ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
-      [SETTINGS_KEY, JSON.stringify(merged), now],
+      [SETTINGS_KEY, JSON.stringify(persisted), now],
     );
     return merged;
   }

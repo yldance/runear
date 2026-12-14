@@ -763,14 +763,16 @@ export class PlaybackCoordinator {
 
       this.status = 'playing';
       this.audioSource = resolved.source;
-      const isFastZh = seg.language === 'zh-CN' && this.settings.get().voices.engine === 'kokoro';
       const actualProvider = resolved.provider ?? resolved.source;
-      this.activeHostName = isFastZh
-        ? '中文'
-        : actualProvider === 'human-dict'
-          ? '词典录音'
+      this.activeHostName =
+        actualProvider === 'human-dict'
+          ? seg.language === 'zh-CN'
+            ? '中文词典'
+            : '词典录音'
           : actualProvider === 'macos-say'
-            ? '离线兜底'
+            ? seg.language === 'zh-CN'
+              ? '中文离线'
+              : '离线兜底'
             : seg.voice
               ? findVoiceDisplayName(seg.voice)
               : '';

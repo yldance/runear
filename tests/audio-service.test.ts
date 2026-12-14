@@ -2,7 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AudioService } from '@main/audio/audio-service';
+import { AudioService, cleanChineseTextForTts } from '@main/audio/audio-service';
 import type { TtsAudioProvider } from '@main/audio/audio-provider';
 import type { HumanDictAudioProvider } from '@main/audio/human-dict-provider';
 import { DEFAULT_APP_SETTINGS } from '@shared/models/settings';
@@ -253,12 +253,12 @@ describe('AudioService', () => {
     expect(edgeSynth).toHaveBeenCalledTimes(2);
   });
 
-  it('uses local Kokoro-82M by default for both words and examples with consistent male voice, bypassing Edge for Chinese', async () => {
+  it('uses local Kokoro-82M for English with consistent male voice, and 96kbps neural Chinese with cleaned phrasing', async () => {
     const kokoroSynth = vi.fn(async (_req, outPath: string) => {
       fs.writeFileSync(outPath, Buffer.alloc(1024, 4));
     });
-    const edgeSynth = vi.fn(async () => {
-      throw new Error('Edge should not be called in Kokoro mode');
+    const edgeSynth = vi.fn(async (_req, outPath: string) => {
+      fs.writeFileSync(outPath, Buffer.alloc(1024, 5));
     });
     const zhFetch = vi.fn(async (_text, outPath: string) => {
       fs.writeFileSync(outPath, Buffer.alloc(1024, 6));
@@ -291,6 +291,7 @@ describe('AudioService', () => {
       ...DEFAULT_APP_SETTINGS.voices,
       engine: 'kokoro',
       kokoroVoice: 'am_michael',
+      zhCnVoice: 'auto',
     });
 
     // Single word uses selected male Kokoro voice (not female Youdao word audio)
@@ -314,23 +315,29 @@ describe('AudioService', () => {
     expect(cachedWord.source).toBe('cache');
     expect(kokoroSynth).toHaveBeenCalledTimes(1);
 
-    // Chinese meaning uses fast direct Chinese audio, never touching slow Edge TTS
+    // Chinese meaning uses 96kbps neural voice (paired to male 云希) with POS abbreviations cleaned
     const zhRes = await service.resolveTtsSegment({
       id: 'seg-zh-1',
       kind: 'tts',
       stepId: 's2',
       stepKind: 'meaning_zh',
       stepLabel: '中文释义',
-      displayText: '有韧性的',
-      text: '有韧性的',
+      displayText: 'v. 取消，废除；抵消，对消；删去，划掉',
+      text: 'v. 取消，废除；抵消，对消；删去，划掉',
       language: 'zh-CN',
-      voice: 'zh-CN-XiaoxiaoNeural',
+      voice: 'auto',
       rate: 1.0,
       repeatIndex: 1,
       repeatTotal: 1,
     });
-    expect(zhRes.source).toBe('human-dict');
-    expect(zhFetch).toHaveBeenCalledTimes(1);
-    expect(edgeSynth).toHaveBeenCalledTimes(0);
+    expect(zhRes.source).toBe('edge-tts');
+    expect(edgeSynth).toHaveBeenCalledWith(
+      expect.objectContaining({
+        voice: 'zh-CN-YunxiNeural',
+        text: '取消，废除，抵消',
+      }),
+      expect.stringMatching(/\.mp3$/),
+    );
+    expect(cleanChineseTextForTts('vt. [计] 缓存；暂存；n. 高速缓冲存储器', true)).toBe('缓存，暂存，高速缓冲存储器');
   });
 });

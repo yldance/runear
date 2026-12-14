@@ -540,8 +540,8 @@ export const SettingsPage: React.FC = () => {
 
         {/* Chinese Voice + Offline fallback */}
         <div className="pt-2 border-t border-white/8 flex flex-wrap items-center justify-between gap-3 text-xs">
-          <label className="flex items-center gap-2 text-slate-300">
-            <span className="text-slate-400">中文释义音色</span>
+          <div className="flex flex-wrap items-center gap-2 text-slate-300">
+            <span className="text-slate-400">中文释义音色（96kbps 自然神经语音）</span>
             <select
               value={settings.voices.zhCnVoice}
               onChange={(e) =>
@@ -557,7 +557,43 @@ export const SettingsPage: React.FC = () => {
                 </option>
               ))}
             </select>
-          </label>
+            <button
+              onClick={() => {
+                setPreviewingVoiceId('zh-preview');
+                setPreviewStatus(null);
+                void window.elsApi.audioHost
+                  .previewVoice({
+                    engine: 'edge',
+                    voice: settings.voices.zhCnVoice,
+                    language: 'zh-CN',
+                    text: '取消，废除，抵消；每天十分钟磨耳朵，让英语听力像呼吸一样自然。',
+                  })
+                  .then((res) => {
+                    setPreviewStatus({
+                      kind: res.source === 'macos-say' ? 'fallback' : 'ok',
+                      text:
+                        res.source === 'macos-say'
+                          ? '当前网络无法连接高清中文神经语音，已降级为系统离线中文。'
+                          : `正在试听中文音色：${res.voiceName}（96kbps 自然神经中文）`,
+                    });
+                  })
+                  .catch((err) => {
+                    setPreviewStatus({ kind: 'error', text: `中文试听失败：${(err as Error).message}` });
+                  })
+                  .finally(() => {
+                    setPreviewingVoiceId((cur) => (cur === 'zh-preview' ? null : cur));
+                  });
+              }}
+              className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/8 hover:bg-indigo-500/30 border border-white/10 text-[11px] text-slate-200 transition"
+            >
+              {previewingVoiceId === 'zh-preview' ? (
+                <Loader2 className="w-3 h-3 animate-spin text-indigo-300" />
+              ) : (
+                <Volume2 className="w-3 h-3 text-indigo-300" />
+              )}
+              试听中文
+            </button>
+          </div>
 
           <label className="flex items-center gap-2 text-slate-400 cursor-pointer">
             <input

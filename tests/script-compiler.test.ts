@@ -84,7 +84,7 @@ describe('ScriptCompiler', () => {
       kind: 'tts',
       stepKind: 'example_zh',
       language: 'zh-CN',
-      voice: DEFAULT_APP_SETTINGS.voices.zhCnVoice,
+      voice: 'zh-CN-XiaoxiaoNeural',
     });
   });
 

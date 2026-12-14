@@ -8,6 +8,7 @@ import {
   Pause,
   PictureInPicture2,
   Play,
+  Power,
   Settings,
   SkipForward,
   Sliders,
@@ -96,7 +97,7 @@ export const App: React.FC = () => {
           })}
         </nav>
 
-        {/* Floating Window Quick Trigger */}
+        {/* Floating Window Quick Trigger & Quit */}
         <div className="p-3 border-t border-white/8 space-y-2">
           <button
             onClick={() => void window.elsApi.window.showFloating()}
@@ -105,9 +106,17 @@ export const App: React.FC = () => {
             <PictureInPicture2 className="w-3.5 h-3.5 text-indigo-300" />
             呼出桌面悬浮窗 (⌥H)
           </button>
-          <p className="text-[10px] text-center text-slate-500">
-            100% 本地运行 · 关闭主窗口不中断播放
-          </p>
+          <div className="flex items-center justify-between px-1 pt-0.5">
+            <span className="text-[10px] text-slate-500">100% 本地 · 关窗不停播</span>
+            <button
+              onClick={() => void window.elsApi.window.quitApp()}
+              title="完全退出 RunEar (⌘Q)"
+              className="flex items-center gap-1 text-[10.5px] text-slate-400 hover:text-rose-300 transition"
+            >
+              <Power className="w-3 h-3" />
+              退出
+            </button>
+          </div>
         </div>
       </aside>
 

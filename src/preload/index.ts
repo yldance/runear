@@ -109,6 +109,7 @@ const api: ElsApi = {
     setFloatingPopover: (expanded) =>
       ipcRenderer.invoke(IPC_CHANNELS.WINDOW_SET_FLOATING_POPOVER, expanded),
     showMain: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_SHOW_MAIN),
+    quitApp: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_QUIT_APP),
   },
   settings: {
     get: () => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_GET),

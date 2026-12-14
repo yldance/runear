@@ -296,9 +296,11 @@ export const EDGE_VOICE_OPTIONS = {
     { id: 'en-GB-LibbyNeural', label: 'Libby (英音女声 · 轻快)' },
   ],
   'zh-CN': [
-    { id: 'zh-CN-XiaoxiaoNeural', label: '晓晓 (中文女声 · 自然)' },
-    { id: 'zh-CN-YunxiNeural', label: '云希 (中文男声 · 温和)' },
-    { id: 'zh-CN-XiaoyiNeural', label: '晓伊 (中文女声 · 清晰)' },
+    { id: 'auto', label: '智能跟随英语主播（男配云希 / 女配晓晓 · 推荐）' },
+    { id: 'zh-CN-YunxiNeural', label: '云希（自然温暖男声 · 推荐）' },
+    { id: 'zh-CN-XiaoxiaoNeural', label: '晓晓（自然温暖女声 · 推荐）' },
+    { id: 'zh-CN-YunjianNeural', label: '云健（沉稳播客男声）' },
+    { id: 'zh-CN-XiaoyiNeural', label: '晓伊（柔和知性女声）' },
   ],
 } as const;
 
@@ -311,7 +313,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     kokoroVoice: 'af_heart',
     enUsVoice: 'en-US-AvaMultilingualNeural',
     enGbVoice: 'en-GB-SoniaNeural',
-    zhCnVoice: 'zh-CN-XiaoxiaoNeural',
+    zhCnVoice: 'auto',
     rotateUsHosts: false,
     rotatedUsVoiceIds: [
       'en-US-AvaMultilingualNeural',
@@ -371,10 +373,19 @@ export function inferVoiceGender(voiceId: string): 'male' | 'female' {
   if (us) return us.gender;
   const oa = OPENAI_PODCAST_VOICES.find((v) => v.id === voiceId);
   if (oa) return oa.gender;
-  if (/^[ab]m_|Andrew|Brian|Steffan|Guy|Ryan|Yunxi|Ash|Ballad|Echo|Onyx|Michael|Fenrir|Puck/i.test(voiceId)) {
+  if (/^[ab]m_|Andrew|Brian|Steffan|Guy|Ryan|Yunxi|Yunjian|Ash|Ballad|Echo|Onyx|Michael|Fenrir|Puck/i.test(voiceId)) {
     return 'male';
   }
   return 'female';
+}
+
+export function resolveChineseVoiceId(zhCnVoice: string, englishVoiceId?: string): string {
+  if (!zhCnVoice || zhCnVoice === 'auto') {
+    return inferVoiceGender(englishVoiceId || '') === 'male'
+      ? 'zh-CN-YunxiNeural'
+      : 'zh-CN-XiaoxiaoNeural';
+  }
+  return zhCnVoice;
 }
 
 export function findVoiceDisplayName(voiceId: string): string {
@@ -391,6 +402,8 @@ export function findVoiceDisplayName(voiceId: string): string {
   if (voiceId.includes('Libby')) return 'Libby';
   if (voiceId.includes('Xiaoxiao')) return '晓晓';
   if (voiceId.includes('Yunxi')) return '云希';
+  if (voiceId.includes('Yunjian')) return '云健';
   if (voiceId.includes('Xiaoyi')) return '晓伊';
+  if (voiceId === 'auto') return '智能中文';
   return voiceId;
 }

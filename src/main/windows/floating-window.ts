@@ -103,6 +103,7 @@ export class FloatingOverlayController {
     win.setAlwaysOnTop(true, 'floating', 1);
     win.setVisibleOnAllWorkspaces(this.visibleOnAllWorkspaces, {
       visibleOnFullScreen: this.visibleOnAllWorkspaces,
+      skipTransformProcessType: true,
     });
     win.setOpacity(this.clampOpacity(this.opacity));
 
@@ -159,6 +160,7 @@ export class FloatingOverlayController {
     if (!win.isVisible()) {
       win.setVisibleOnAllWorkspaces(this.visibleOnAllWorkspaces, {
         visibleOnFullScreen: this.visibleOnAllWorkspaces,
+        skipTransformProcessType: true,
       });
       // showInactive avoids stealing focus from the user's coding/writing window!
       win.showInactive();
@@ -210,7 +212,10 @@ export class FloatingOverlayController {
     const win = this.getWindow();
     // Only update Space flags while visible; calling this on a hidden macOS window can deactivate/hide the Main Window
     if (win && win.isVisible()) {
-      win.setVisibleOnAllWorkspaces(visible, { visibleOnFullScreen: visible });
+      win.setVisibleOnAllWorkspaces(visible, {
+        visibleOnFullScreen: visible,
+        skipTransformProcessType: true,
+      });
     }
   }
 

@@ -9,6 +9,7 @@ import type {
 import {
   DEFAULT_APP_SETTINGS,
   inferVoiceGender,
+  resolveChineseVoiceId,
   type VoiceSettings,
 } from '@shared/models/settings';
 import type { AudioResolveResult, TtsAudioProvider, TtsSynthesisRequest } from './audio-provider';
@@ -21,6 +22,37 @@ import { MacOsSayProvider } from './macos-say-provider';
 
 function normalizeRateKey(rate: number | undefined): string {
   return Math.max(0.5, Math.min(2.0, Number((rate ?? 1.0).toFixed(2)))).toFixed(2);
+}
+
+/**
+ * Cleans raw dictionary Chinese strings (e.g. "v. 取消，废除；抵消，对消；删去，划掉")
+ * into natural spoken Mandarin ("取消，废除，抵消") so neural TTS sounds fluid rather than robotic.
+ */
+export function cleanChineseTextForTts(raw: string, isBriefMeaning = false): string {
+  let text = raw
+    .replace(/\[[^\]]*\]|【[^】]*】|<[^>]*>/g, ' ')
+    // Remove leading or inline English part-of-speech abbreviations like "v.", "vt.", "n.", "adj."
+    .replace(/(?:^|[\s;；/])(?:vt|vi|adj|adv|prep|conj|pron|num|int|art|abbr|aux|pl|v|n|a|ad)\.\s*/gi, '，')
+    // Replace semicolons/slashes with natural comma pauses
+    .replace(/[;；/|]+/g, '，')
+    .replace(/[()（）]/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/，\s*，+/g, '，')
+    .replace(/^[\s，,、。]+|[\s，,、]+$/g, '')
+    .trim();
+
+  if (isBriefMeaning) {
+    // Keep up to the first 3 core Chinese meanings so listening feels crisp and natural
+    const clauses = text
+      .split(/[，,、]+/)
+      .map((c) => c.trim())
+      .filter(Boolean);
+    if (clauses.length > 3) {
+      text = clauses.slice(0, 3).join('，');
+    }
+  }
+
+  return text || raw.trim();
 }
 
 export class AudioService {
@@ -127,8 +159,28 @@ export class AudioService {
     this.consecutiveEdgeFailures = 0;
     this.edgeCooldownUntil = 0;
 
+    if (req.language === 'zh-CN') {
+      const activeEnVoice =
+        this.voiceSettings.engine === 'kokoro'
+          ? this.voiceSettings.kokoroVoice
+          : this.voiceSettings.engine === 'openai'
+            ? this.voiceSettings.openai.voice
+            : this.voiceSettings.enUsVoice;
+      const zhVoice = resolveChineseVoiceId(req.voice, activeEnVoice);
+      return this.resolveViaEdgeWithFallback(
+        {
+          text: cleanChineseTextForTts(text, false),
+          voice: zhVoice,
+          language: 'zh-CN',
+          gender: inferVoiceGender(zhVoice),
+          rate: 1.0,
+        },
+        false,
+      );
+    }
+
     const gender = inferVoiceGender(req.voice);
-    if (req.engine === 'kokoro' && this.kokoroProvider && req.language !== 'zh-CN') {
+    if (req.engine === 'kokoro' && this.kokoroProvider) {
       return this.resolveViaKokoro(
         {
           text,
@@ -191,8 +243,9 @@ export class AudioService {
     // 2. Local offline Kokoro-82M neural engine (default in v0.5.0)
     if (this.voiceSettings.engine === 'kokoro') {
       if (segment.language === 'zh-CN') {
-        // Bypass slow/flaky Edge TTS in Kokoro mode: fast direct Chinese (~150ms) -> instant macOS Tingting
-        return this.resolveFastChinese(req);
+        // Use natural 96kbps neural Chinese (云希 / 晓晓) with cleaned Mandarin phrasing,
+        // cached locally on disk and automatically falling back if offline.
+        return this.resolveNaturalChinese(req, segment.stepKind === 'meaning_zh');
       }
       if (!this.voiceSettings.preferOffline || this.isKokoroReady()) {
         if (this.kokoroProvider) {
@@ -237,7 +290,15 @@ export class AudioService {
     }
 
     // 4. Edge HD 96kbps Neural TTS -> fast direct natural dict audio -> macOS offline fallback
-    return this.resolveViaEdgeWithFallback(req, true);
+    const finalReq =
+      req.language === 'zh-CN'
+        ? {
+            ...req,
+            text: cleanChineseTextForTts(req.text, segment.stepKind === 'meaning_zh'),
+            voice: resolveChineseVoiceId(req.voice, this.voiceSettings.enUsVoice),
+          }
+        : req;
+    return this.resolveViaEdgeWithFallback(finalReq, true);
   }
 
   private isKokoroReady(): boolean {
@@ -302,12 +363,21 @@ export class AudioService {
     return task;
   }
 
-  private async resolveFastChinese(req: TtsSynthesisRequest): Promise<AudioResolveResult> {
-    if (!this.voiceSettings.preferOffline) {
-      const fastZh = await this.tryResolveHumanAudio(req.text, 'zh-CN');
-      if (fastZh) return fastZh;
-    }
-    return this.resolveMacOsOffline(req);
+  private async resolveNaturalChinese(
+    req: TtsSynthesisRequest,
+    isBriefMeaning: boolean,
+  ): Promise<AudioResolveResult> {
+    const cleanedText = cleanChineseTextForTts(req.text, isBriefMeaning);
+    const zhVoice = resolveChineseVoiceId(req.voice, this.voiceSettings.kokoroVoice);
+    return this.resolveViaEdgeWithFallback(
+      {
+        ...req,
+        text: cleanedText,
+        voice: zhVoice,
+        gender: inferVoiceGender(zhVoice),
+      },
+      true,
+    );
   }
 
   private async resolveOfflineOrFastFallback(req: TtsSynthesisRequest): Promise<AudioResolveResult> {
@@ -480,6 +550,7 @@ export class AudioService {
         fileName: edgeFileName,
         mimeType: this.edgeProvider.mimeType,
         source: 'cache',
+        provider: 'edge-tts',
         nativeRateApplied: true,
       };
     }
@@ -490,6 +561,7 @@ export class AudioService {
         fileName: offlineFileName,
         mimeType: this.fallbackProvider.mimeType,
         source: 'cache',
+        provider: 'macos-say',
         nativeRateApplied: false,
       };
     }
@@ -529,6 +601,7 @@ export class AudioService {
           fileName: edgeFileName,
           mimeType: this.edgeProvider.mimeType,
           source: 'edge-tts',
+          provider: 'edge-tts',
           nativeRateApplied: true,
         };
       } catch (err) {
@@ -554,6 +627,7 @@ export class AudioService {
         fileName: offlineFileName,
         mimeType: this.fallbackProvider.mimeType,
         source: 'cache',
+        provider: 'macos-say',
         nativeRateApplied: false,
       };
     }
@@ -564,6 +638,7 @@ export class AudioService {
       fileName: offlineFileName,
       mimeType: this.fallbackProvider.mimeType,
       source: 'macos-say',
+      provider: 'macos-say',
       nativeRateApplied: false,
     };
   }

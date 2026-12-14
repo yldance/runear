@@ -98,6 +98,7 @@ export const IPC_CHANNELS = {
   WINDOW_SET_FLOATING_OPACITY: 'window:set-floating-opacity',
   WINDOW_SET_FLOATING_POPOVER: 'window:set-floating-popover',
   WINDOW_SHOW_MAIN: 'window:show-main',
+  WINDOW_QUIT_APP: 'window:quit-app',
 
   // Settings & Stats
   SETTINGS_GET: 'settings:get',
@@ -248,6 +249,7 @@ export interface ElsApi {
     setFloatingOpacity: (opacity: number) => Promise<void>;
     setFloatingPopover: (expanded: boolean) => Promise<void>;
     showMain: () => Promise<void>;
+    quitApp: () => Promise<void>;
   };
   settings: {
     get: () => Promise<AppSettings>;

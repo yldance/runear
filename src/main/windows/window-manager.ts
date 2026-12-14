@@ -50,7 +50,65 @@ export class WindowManager {
     this.tray.on('click', () => {
       callbacks.onToggleFloating();
     });
+    this.setupAppAndDockMenus();
     this.rebuildTrayMenu();
+  }
+
+  private setupAppAndDockMenus(): void {
+    if (process.platform !== 'darwin') return;
+    const cb = this.trayCallbacks;
+
+    const quitApp = (): void => {
+      this.setQuitting(true);
+      app.quit();
+    };
+
+    // Ensure macOS top menu bar always has RunEar -> 退出 RunEar (⌘Q) + standard Edit shortcuts
+    const appMenu = Menu.buildFromTemplate([
+      {
+        label: 'RunEar',
+        submenu: [
+          { label: '打开主控台', click: () => cb?.onOpenMain() },
+          { label: '显示 / 隐藏悬浮窗', accelerator: 'Option+H', click: () => cb?.onToggleFloating() },
+          { type: 'separator' },
+          { role: 'hide', label: '隐藏 RunEar' },
+          { role: 'hideOthers', label: '隐藏其他' },
+          { role: 'unhide', label: '全部显示' },
+          { type: 'separator' },
+          { label: '退出 RunEar', accelerator: 'Command+Q', click: quitApp },
+        ],
+      },
+      {
+        label: '编辑',
+        submenu: [
+          { role: 'undo', label: '撤销' },
+          { role: 'redo', label: '重做' },
+          { type: 'separator' },
+          { role: 'cut', label: '剪切' },
+          { role: 'copy', label: '拷贝' },
+          { role: 'paste', label: '粘贴' },
+          { role: 'selectAll', label: '全选' },
+        ],
+      },
+      {
+        label: '窗口',
+        submenu: [
+          { role: 'minimize', label: '最小化' },
+          { role: 'close', label: '关闭窗口' },
+        ],
+      },
+    ]);
+    Menu.setApplicationMenu(appMenu);
+
+    // Ensure macOS Dock icon right-click menu always has convenient actions alongside system Quit
+    if (app.dock) {
+      void app.dock.show();
+      const dockMenu = Menu.buildFromTemplate([
+        { label: '打开主控台', click: () => cb?.onOpenMain() },
+        { label: '显示 / 隐藏悬浮窗', click: () => cb?.onToggleFloating() },
+      ]);
+      app.dock.setMenu(dockMenu);
+    }
   }
 
   setPlaybackPlayingState(playing: boolean): void {
