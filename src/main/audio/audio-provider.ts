@@ -14,6 +14,11 @@ export interface AudioResolveResult {
   mimeType: string;
   source: Exclude<AudioSourceKind, 'silence'>;
   /**
+   * The underlying engine that originally produced this audio file (even when served from cache),
+   * so the UI badge never misattributes a fallback file to the chosen podcast host.
+   */
+  provider?: 'kokoro-local' | 'human-dict' | 'openai-tts' | 'edge-tts' | 'macos-say';
+  /**
    * True when the audio file was already synthesized at the requested rate
    * natively by the neural TTS engine (so HTML5 <audio> plays at 1.0x with zero DSP artifacts).
    */

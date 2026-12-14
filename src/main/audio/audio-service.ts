@@ -271,6 +271,7 @@ export class AudioService {
         fileName,
         mimeType: this.kokoroProvider.mimeType,
         source: 'cache',
+        provider: 'kokoro-local',
         nativeRateApplied: true,
       };
     }
@@ -290,6 +291,7 @@ export class AudioService {
         fileName,
         mimeType: this.kokoroProvider!.mimeType,
         source: 'kokoro-local',
+        provider: 'kokoro-local',
         nativeRateApplied: true,
       };
     })().finally(() => {
@@ -309,7 +311,9 @@ export class AudioService {
   }
 
   private async resolveOfflineOrFastFallback(req: TtsSynthesisRequest): Promise<AudioResolveResult> {
-    if (!this.voiceSettings.preferOffline) {
+    // Only use Youdao single-word fallback when voice gender is female (or Chinese);
+    // for male hosts, go straight to male macOS offline fallback so male never turns female.
+    if (!this.voiceSettings.preferOffline && (req.language === 'zh-CN' || req.gender !== 'male')) {
       const fastDict = await this.tryResolveHumanAudio(req.text, req.language);
       if (fastDict) return fastDict;
     }
@@ -331,6 +335,7 @@ export class AudioService {
         fileName: offlineFileName,
         mimeType: this.fallbackProvider.mimeType,
         source: 'cache',
+        provider: 'macos-say',
         nativeRateApplied: false,
       };
     }
@@ -340,6 +345,7 @@ export class AudioService {
       fileName: offlineFileName,
       mimeType: this.fallbackProvider.mimeType,
       source: 'macos-say',
+      provider: 'macos-say',
       nativeRateApplied: false,
     };
   }
@@ -366,6 +372,7 @@ export class AudioService {
         fileName,
         mimeType: this.humanDictProvider.mimeType,
         source: 'cache',
+        provider: 'human-dict',
         nativeRateApplied: false,
       };
     }
@@ -391,6 +398,7 @@ export class AudioService {
         fileName,
         mimeType: this.humanDictProvider.mimeType,
         source: 'human-dict',
+        provider: 'human-dict',
         nativeRateApplied: false,
       };
     })().finally(() => {

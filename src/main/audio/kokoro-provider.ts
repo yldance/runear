@@ -1,6 +1,5 @@
 import fs from 'fs';
 import path from 'path';
-import { createRequire } from 'module';
 import { Worker } from 'worker_threads';
 import type { KokoroModelStatus } from '@shared/ipc/channels';
 import type { TtsAudioProvider, TtsSynthesisRequest } from './audio-provider';
@@ -37,9 +36,25 @@ interface SynthQueueItem {
 type FetchFn = typeof fetch;
 
 function resolvePackageDir(pkgName: string): string {
-  const req = createRequire(__filename);
-  const pkgJsonPath = req.resolve(`${pkgName}/package.json`);
-  return path.dirname(pkgJsonPath);
+  // Walk up from __dirname (works in dev, vitest, and packaged RunEar.app/Contents/Resources/app/out/main)
+  // without relying on require.resolve(`${pkgName}/package.json`), which fails on strict ESM "exports".
+  let dir = __dirname;
+  for (let i = 0; i < 6; i++) {
+    const candidate = path.join(dir, 'node_modules', pkgName);
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+
+  const cwdCandidate = path.join(process.cwd(), 'node_modules', pkgName);
+  if (fs.existsSync(cwdCandidate)) {
+    return cwdCandidate;
+  }
+
+  throw new Error(`Runtime package "${pkgName}" not found in node_modules (searched from ${__dirname})`);
 }
 
 function mapKokoroVoice(voice: string, language: 'en-US' | 'en-GB' | 'zh-CN', gender?: 'male' | 'female'): string {
