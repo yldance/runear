@@ -210,6 +210,104 @@ describe('MediaRepository and Chunk Script Compiler', () => {
       expect(statsAfter.videoBytes).toBe(0);
       expect(statsAfter.audioBytes).toBe(12_000);
       expect(statsAfter.reclaimableBytes).toBe(0);
+      expect(statsAfter.storageDir).toBe(path.join(tmpDir, 'media-library'));
+      expect(statsAfter.isCustomStorageDir).toBe(false);
+    } finally {
+      db.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('uses dedicated default media-library folder, switches & migrates custom storage dir, and deletes local files on deleteMedia', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'runear-storage-del-test-'));
+    const customDir = path.join(tmpDir, 'external-ssd-library');
+    const externalUserDir = path.join(tmpDir, 'user-downloads');
+    fs.mkdirSync(externalUserDir, { recursive: true });
+
+    const db = await LocalDatabase.open(null);
+    seedDatabaseIfEmpty(db);
+
+    const trashedPaths: string[] = [];
+    const mockTrash = async (p: string): Promise<void> => {
+      trashedPaths.push(p);
+      fs.rmSync(p, { force: true });
+    };
+
+    try {
+      const mediaRepo = new MediaRepository(db);
+      const settingsRepo = new SettingsRepository(db);
+      const mediaService = new MediaService(
+        mediaRepo,
+        settingsRepo,
+        tmpDir,
+        () => {},
+        undefined,
+        undefined,
+        mockTrash,
+      );
+
+      // 1. Default storage root is dedicated media-library subfolder (not userData root)
+      const defaultRoot = mediaService.getActiveStorageRoot();
+      expect(defaultRoot).toBe(path.join(tmpDir, 'media-library'));
+      expect(fs.existsSync(path.join(defaultRoot, 'videos'))).toBe(true);
+      expect(fs.existsSync(path.join(defaultRoot, 'audio'))).toBe(true);
+      expect(fs.existsSync(path.join(defaultRoot, 'thumbs'))).toBe(true);
+
+      // Seed a managed downloaded video + audio + thumb inside default media-library
+      const managedVideo = path.join(defaultRoot, 'videos', 'clip-1.mp4');
+      const managedAudio = path.join(defaultRoot, 'audio', 'media-1.m4a');
+      const managedThumb = path.join(defaultRoot, 'thumbs', 'media-1.jpg');
+      fs.writeFileSync(managedVideo, Buffer.alloc(4096, 3));
+      fs.writeFileSync(managedAudio, Buffer.alloc(1024, 4));
+      fs.writeFileSync(managedThumb, Buffer.alloc(512, 5));
+
+      const managedSrc = mediaRepo.createSource({
+        id: 'media-1',
+        title: 'Managed Clip',
+        filePath: managedVideo,
+        audioPath: managedAudio,
+        thumbnailPath: managedThumb,
+        sourcePlatform: 'douyin',
+        mediaType: 'video',
+        durationMs: 15_000,
+      });
+
+      // 2. Switch to custom storage directory and verify automatic migration
+      const switched = mediaService.setStorageDir(customDir, true);
+      expect(switched.isCustom).toBe(true);
+      expect(switched.storageDir).toBe(path.resolve(customDir));
+      expect(switched.migratedFiles).toBe(3);
+
+      const reloaded = mediaService.getSource(managedSrc.id)!;
+      expect(reloaded.filePath).toBe(path.join(path.resolve(customDir), 'videos', 'clip-1.mp4'));
+      expect(reloaded.audioPath).toBe(path.join(path.resolve(customDir), 'audio', 'media-1.m4a'));
+      expect(reloaded.thumbnailPath).toBe(path.join(path.resolve(customDir), 'thumbs', 'media-1.jpg'));
+      expect(fs.existsSync(reloaded.filePath)).toBe(true);
+      expect(fs.existsSync(managedVideo)).toBe(false);
+
+      // 3. Delete managed source -> removes video, audio, thumb on disk directly
+      const delManaged = await mediaService.deleteMedia(managedSrc.id, true);
+      expect(delManaged.failedFiles).toHaveLength(0);
+      expect(fs.existsSync(reloaded.filePath)).toBe(false);
+      expect(fs.existsSync(reloaded.audioPath!)).toBe(false);
+      expect(fs.existsSync(reloaded.thumbnailPath!)).toBe(false);
+
+      // 4. Delete an external local file source -> also deletes the local file via trashFile
+      const externalVideo = path.join(externalUserDir, 'my-lecture.mp4');
+      fs.writeFileSync(externalVideo, Buffer.alloc(2048, 7));
+      const externalSrc = mediaRepo.createSource({
+        id: 'media-ext',
+        title: 'My Lecture',
+        filePath: externalVideo,
+        sourcePlatform: 'local',
+        mediaType: 'video',
+        durationMs: 10_000,
+      });
+
+      const delExt = await mediaService.deleteMedia(externalSrc.id, true);
+      expect(delExt.failedFiles).toHaveLength(0);
+      expect(fs.existsSync(externalVideo)).toBe(false);
+      expect(trashedPaths).toContain(path.resolve(externalVideo));
     } finally {
       db.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });

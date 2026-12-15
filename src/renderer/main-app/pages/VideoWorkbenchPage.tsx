@@ -1002,11 +1002,57 @@ export const VideoWorkbenchPage: React.FC<VideoWorkbenchPageProps> = ({ onGoToSe
   };
 
   const handleDeleteSource = async (src: MediaSource): Promise<void> => {
-    if (!window.confirm(`确定删除「${src.title}」及其已保存的 ${src.sentenceCount} 句精听记录吗？（不会删除你磁盘上的原视频文件）`)) {
+    if (
+      !window.confirm(
+        `确定彻底删除「${src.title}」吗？\n\n将同时删除：\n• 已保存的 ${src.sentenceCount} 句精听记录与字幕\n• 本机视频 / 音频文件（${src.filePath}）`,
+      )
+    ) {
       return;
     }
-    await window.elsApi.media.deleteMedia(src.id);
-    await refreshSources();
+    if (selectedSourceId === src.id) {
+      clearLoopDelay();
+      const el = mediaRef.current;
+      if (el) {
+        el.pause();
+        el.removeAttribute('src');
+        el.load();
+      }
+      setSelectedSourceId('');
+      setSentences([]);
+      setViewMode('library');
+    }
+    try {
+      const res = await window.elsApi.media.deleteMedia(src.id, true);
+      await refreshSources();
+      if (res.failedFiles.length > 0) {
+        showToast('error', `已删除记录，但部分本地文件未能删除：${res.failedFiles[0]}`);
+      } else {
+        showToast(
+          'ok',
+          res.deletedFiles.length > 0
+            ? `已彻底删除「${src.title}」及本机视频文件（共清理 ${res.deletedFiles.length} 个文件）`
+            : `已删除「${src.title}」`,
+        );
+      }
+    } catch (err) {
+      showToast('error', `删除失败：${formatIpcError(err)}`);
+    }
+  };
+
+  const handleChangeStorageDirFromLibrary = async (): Promise<void> => {
+    try {
+      const picked = await window.elsApi.media.pickStorageDir();
+      if (!picked) return;
+      const res = await window.elsApi.media.setStorageDir(picked, true);
+      setStorageStats(res.stats);
+      await refreshSources();
+      showToast(
+        'ok',
+        `存储目录已切换为：${res.storageDir}${res.migratedFiles > 0 ? `（已迁移 ${res.migratedFiles} 个媒体文件）` : ''}`,
+      );
+    } catch (err) {
+      showToast('error', `更改存储目录失败：${formatIpcError(err)}`);
+    }
   };
 
   const handleClickSubtitleWord = async (cleanWord: string, sentence: string): Promise<void> => {
@@ -1451,10 +1497,20 @@ export const VideoWorkbenchPage: React.FC<VideoWorkbenchPageProps> = ({ onGoToSe
                   </button>
                 )}
                 <button
+                  type="button"
+                  onClick={() => void handleChangeStorageDirFromLibrary()}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/6 hover:bg-white/10 border border-white/10 text-slate-200 transition"
+                  title={`当前存储目录：${storageStats.storageDir}`}
+                >
+                  <HardDrive className="w-3.5 h-3.5 text-sky-300" /> 更改存储目录
+                </button>
+                <button
+                  type="button"
                   onClick={() => void window.elsApi.media.openStorageDir()}
                   className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/6 hover:bg-white/10 border border-white/10 text-slate-300 transition"
+                  title={storageStats.storageDir}
                 >
-                  <FolderOpen className="w-3.5 h-3.5" /> 打开存储目录
+                  <FolderOpen className="w-3.5 h-3.5" /> 打开目录
                 </button>
               </div>
             </div>

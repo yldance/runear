@@ -111,6 +111,8 @@ export interface MediaSource {
 
 export interface MediaStorageStats {
   storageDir: string;
+  defaultStorageDir: string;
+  isCustomStorageDir: boolean;
   totalSources: number;
   videoFileCount: number;
   slimmedCount: number;
@@ -119,6 +121,18 @@ export interface MediaStorageStats {
   thumbBytes: number;
   totalManagedBytes: number;
   reclaimableBytes: number;
+}
+
+export interface DeleteMediaResult {
+  deletedFiles: string[];
+  failedFiles: string[];
+}
+
+export interface SetStorageDirResult {
+  storageDir: string;
+  isCustom: boolean;
+  migratedFiles: number;
+  stats: MediaStorageStats;
 }
 
 export interface WhisperRuntimeStatus {

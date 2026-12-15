@@ -21,6 +21,7 @@ import type {
 import type { AppSettings, FloatingMode, TtsEngineKind } from '../models/settings';
 import type { CatalogFetchResult, InstallPackResult } from '../models/catalog';
 import type {
+  DeleteMediaResult,
   DownloaderRuntimeStatus,
   ImportMediaFromUrlRequest,
   ImportMediaFromUrlResult,
@@ -29,6 +30,7 @@ import type {
   MediaSource,
   MediaStorageStats,
   MediaTaskProgress,
+  SetStorageDirResult,
   TranscribeMediaRequest,
   WhisperModelId,
   WhisperRuntimeStatus,
@@ -145,6 +147,7 @@ export const IPC_CHANNELS = {
   MEDIA_BATCH_SLIM: 'media:batch-slim',
   MEDIA_GET_STORAGE_STATS: 'media:get-storage-stats',
   MEDIA_PICK_STORAGE_DIR: 'media:pick-storage-dir',
+  MEDIA_SET_STORAGE_DIR: 'media:set-storage-dir',
   MEDIA_OPEN_STORAGE_DIR: 'media:open-storage-dir',
   MEDIA_TOUCH_LAST_PLAYED: 'media:touch-last-played',
   MEDIA_TASK_PROGRESS: 'media:task-progress',
@@ -285,7 +288,7 @@ export interface ElsApi {
     listSources: () => Promise<MediaSource[]>;
     getSource: (id: string) => Promise<MediaSource | null>;
     importMedia: (req: ImportMediaRequest) => Promise<MediaSource>;
-    deleteMedia: (id: string) => Promise<void>;
+    deleteMedia: (id: string, deleteLocalFile?: boolean) => Promise<DeleteMediaResult>;
     updateTitle: (id: string, title: string) => Promise<MediaSource>;
     importSubtitle: (req: ImportSubtitleRequest) => Promise<{ source: MediaSource; sentenceCount: number }>;
     exportSrt: (mediaSourceId: string) => Promise<{ savedPath: string | null }>;
@@ -309,6 +312,7 @@ export interface ElsApi {
     batchSlimToAudio: (mediaIds?: string[]) => Promise<{ slimmedCount: number; freedBytes: number }>;
     getStorageStats: () => Promise<MediaStorageStats>;
     pickStorageDir: () => Promise<string | null>;
+    setStorageDir: (dirPath: string, migrateExisting?: boolean) => Promise<SetStorageDirResult>;
     openStorageDir: () => Promise<void>;
     touchLastPlayed: (mediaSourceId: string) => Promise<void>;
     onTaskProgress: (cb: (progress: MediaTaskProgress) => void) => () => void;

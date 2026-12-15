@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { Readable } from 'stream';
-import { app, dialog, ipcMain, net, protocol, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, net, protocol, session, shell } from 'electron';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { IPC_CHANNELS, type VoicePreviewRequest } from '@shared/ipc/channels';
 import type { ListeningSessionConfig, LoopMode, SessionFilter } from '@shared/models/session';
@@ -251,6 +251,7 @@ async function bootstrap(): Promise<void> {
     },
     resolveProxyAgentForUrl,
     resolveProxyUrlForUrl,
+    (targetPath) => shell.trashItem(targetPath),
   );
   registerMediaProtocol(mediaService);
 
@@ -480,9 +481,24 @@ async function bootstrap(): Promise<void> {
     await shell.openExternal(DEFAULT_CONTRIBUTE_URL);
   });
 
+  const showOpenDialogForMain = async (
+    options: Electron.OpenDialogOptions,
+  ): Promise<Electron.OpenDialogReturnValue> => {
+    const parent = windowManager?.getMainWindow() ?? BrowserWindow.getFocusedWindow();
+    if (parent && !parent.isDestroyed()) {
+      if (parent.isMinimized()) parent.restore();
+      parent.show();
+      parent.focus();
+      app.focus({ steal: true });
+      return dialog.showOpenDialog(parent, options);
+    }
+    app.focus({ steal: true });
+    return dialog.showOpenDialog(options);
+  };
+
   // --- Media / Video Intensive Listening IPC ---
   ipcMain.handle(IPC_CHANNELS.MEDIA_PICK_FILE, async () => {
-    const res = await dialog.showOpenDialog({
+    const res = await showOpenDialogForMain({
       title: '选择本地视频或音频文件',
       properties: ['openFile'],
       filters: [
@@ -496,7 +512,7 @@ async function bootstrap(): Promise<void> {
     return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0];
   });
   ipcMain.handle(IPC_CHANNELS.MEDIA_PICK_SUBTITLE, async () => {
-    const res = await dialog.showOpenDialog({
+    const res = await showOpenDialogForMain({
       title: '选择 SRT 或 VTT 字幕文件',
       properties: ['openFile'],
       filters: [
@@ -511,7 +527,16 @@ async function bootstrap(): Promise<void> {
   ipcMain.handle(IPC_CHANNELS.MEDIA_IMPORT, (_e, req: ImportMediaRequest) =>
     mediaService.importMedia(req),
   );
-  ipcMain.handle(IPC_CHANNELS.MEDIA_DELETE, (_e, id: string) => mediaService.deleteMedia(id));
+  ipcMain.handle(IPC_CHANNELS.MEDIA_DELETE, async (_e, id: string, deleteLocalFile = true) => {
+    const existing = mediaService.getSource(id);
+    if (
+      existing &&
+      coordinator?.getSnapshot().currentItem?.collectionId === existing.collectionId
+    ) {
+      await coordinator.stop();
+    }
+    return mediaService.deleteMedia(id, deleteLocalFile);
+  });
   ipcMain.handle(IPC_CHANNELS.MEDIA_UPDATE_TITLE, (_e, id: string, title: string) =>
     mediaService.updateTitle(id, title),
   );
@@ -590,14 +615,28 @@ async function bootstrap(): Promise<void> {
   );
   ipcMain.handle(IPC_CHANNELS.MEDIA_GET_STORAGE_STATS, () => mediaService.getStorageStats());
   ipcMain.handle(IPC_CHANNELS.MEDIA_PICK_STORAGE_DIR, async () => {
-    const res = await dialog.showOpenDialog({
-      title: '选择视频与音频媒体库存储文件夹',
-      properties: ['openDirectory', 'createDirectory'],
+    const activeDir = mediaService.getActiveStorageRoot();
+    const defaultPath = fs.existsSync(activeDir) ? activeDir : app.getPath('documents');
+    const res = await showOpenDialogForMain({
+      title: '选择视频与音频媒体库存储目录',
+      message: '请选择用于存放 RunEar 视频与轻音轨的文件夹',
+      buttonLabel: '设为存储目录',
+      defaultPath,
+      properties: ['openDirectory', 'createDirectory', 'promptToCreate'],
     });
     return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0];
   });
+  ipcMain.handle(
+    IPC_CHANNELS.MEDIA_SET_STORAGE_DIR,
+    (_e, dirPath: string, migrateExisting = true) =>
+      mediaService.setStorageDir(dirPath, migrateExisting),
+  );
   ipcMain.handle(IPC_CHANNELS.MEDIA_OPEN_STORAGE_DIR, async () => {
-    await shell.openPath(mediaService.getActiveStorageRoot());
+    const targetDir = mediaService.getActiveStorageRoot();
+    const errMsg = await shell.openPath(targetDir);
+    if (errMsg) {
+      throw new Error(`无法打开目录「${targetDir}」：${errMsg}`);
+    }
   });
   ipcMain.handle(IPC_CHANNELS.MEDIA_TOUCH_LAST_PLAYED, (_e, mediaSourceId: string) => {
     mediaService.touchLastPlayed(mediaSourceId);

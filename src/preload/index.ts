@@ -131,7 +131,8 @@ const api: ElsApi = {
     listSources: () => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_LIST_SOURCES),
     getSource: (id) => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_GET_SOURCE, id),
     importMedia: (req) => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_IMPORT, req),
-    deleteMedia: (id) => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_DELETE, id),
+    deleteMedia: (id, deleteLocalFile = true) =>
+      ipcRenderer.invoke(IPC_CHANNELS.MEDIA_DELETE, id, deleteLocalFile),
     updateTitle: (id, title) => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_UPDATE_TITLE, id, title),
     importSubtitle: (req) => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_IMPORT_SUBTITLE, req),
     exportSrt: (mediaSourceId) => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_EXPORT_SRT, mediaSourceId),
@@ -164,6 +165,8 @@ const api: ElsApi = {
       ipcRenderer.invoke(IPC_CHANNELS.MEDIA_BATCH_SLIM, mediaIds),
     getStorageStats: () => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_GET_STORAGE_STATS),
     pickStorageDir: () => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_PICK_STORAGE_DIR),
+    setStorageDir: (dirPath, migrateExisting = true) =>
+      ipcRenderer.invoke(IPC_CHANNELS.MEDIA_SET_STORAGE_DIR, dirPath, migrateExisting),
     openStorageDir: () => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_OPEN_STORAGE_DIR),
     touchLastPlayed: (mediaSourceId) =>
       ipcRenderer.invoke(IPC_CHANNELS.MEDIA_TOUCH_LAST_PLAYED, mediaSourceId),

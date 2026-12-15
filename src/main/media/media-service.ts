@@ -1,10 +1,12 @@
 import crypto from 'crypto';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import type { Agent } from 'http';
 import type { ChunkItemPayload, ChunkStudyItem } from '@shared/models/study-item';
 import type { SessionFilter } from '@shared/models/session';
 import type {
+  DeleteMediaResult,
   DownloaderRuntimeStatus,
   ImportMediaFromUrlRequest,
   ImportMediaFromUrlResult,
@@ -13,6 +15,7 @@ import type {
   MediaSource,
   MediaStorageStats,
   MediaTaskProgress,
+  SetStorageDirResult,
   TranscribeMediaRequest,
   WhisperModelId,
   WhisperRuntimeStatus,
@@ -41,10 +44,47 @@ function safeFileSize(filePath?: string): number {
   }
 }
 
+function isPathInsideDir(filePath: string, rootDir: string): boolean {
+  const resolvedFile = path.resolve(filePath);
+  const resolvedRoot = path.resolve(rootDir);
+  if (process.platform === 'darwin' || process.platform === 'win32') {
+    const f = resolvedFile.toLowerCase();
+    const r = resolvedRoot.toLowerCase();
+    return f === r || f.startsWith(r + path.sep);
+  }
+  return resolvedFile === resolvedRoot || resolvedFile.startsWith(resolvedRoot + path.sep);
+}
+
+function expandHomeDir(inputPath: string): string {
+  const trimmed = inputPath.trim();
+  if (trimmed === '~') return os.homedir();
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    return path.join(os.homedir(), trimmed.slice(2));
+  }
+  return trimmed;
+}
+
+function moveFileSafely(srcPath: string, destPath: string): void {
+  if (path.resolve(srcPath) === path.resolve(destPath)) return;
+  fs.mkdirSync(path.dirname(destPath), { recursive: true });
+  try {
+    fs.renameSync(srcPath, destPath);
+  } catch (err) {
+    // Cross-device link (e.g. moving to external SSD/USB drive): copy + remove
+    if ((err as NodeJS.ErrnoException).code === 'EXDEV') {
+      fs.copyFileSync(srcPath, destPath);
+      fs.rmSync(srcPath, { force: true });
+      return;
+    }
+    throw err;
+  }
+}
+
 export class MediaService {
   private readonly defaultUserDataDir: string;
-  private readonly mediaCacheDir: string;
-  private readonly thumbsDir: string;
+  private readonly defaultMediaLibraryDir: string;
+  private readonly legacyAudioCacheDir: string;
+  private readonly legacyThumbsDir: string;
   private readonly extractor: AudioExtractor;
   private readonly whisper: WhisperService;
   private readonly gemini: GeminiService;
@@ -58,65 +98,107 @@ export class MediaService {
     private readonly onProgress: (progress: MediaTaskProgress) => void,
     proxyAgentResolver?: (targetUrl: string) => Promise<Agent | undefined>,
     proxyUrlResolver?: (targetUrl: string) => Promise<string | undefined>,
+    private readonly trashFile?: (filePath: string) => Promise<void>,
   ) {
     this.defaultUserDataDir = userDataDir;
-    this.mediaCacheDir = path.join(userDataDir, 'media-cache');
-    this.thumbsDir = path.join(userDataDir, 'media-thumbs');
-    fs.mkdirSync(this.mediaCacheDir, { recursive: true });
-    fs.mkdirSync(this.thumbsDir, { recursive: true });
+    this.defaultMediaLibraryDir = path.join(userDataDir, 'media-library');
+    this.legacyAudioCacheDir = path.join(userDataDir, 'media-cache');
+    this.legacyThumbsDir = path.join(userDataDir, 'media-thumbs');
+    this.ensureStorageLayout(this.defaultMediaLibraryDir);
     this.extractor = new AudioExtractor(path.join(userDataDir, 'media-tools'));
     this.whisper = new WhisperService(userDataDir, proxyAgentResolver);
     this.gemini = new GeminiService();
     this.onlineVideo = new OnlineVideoService(userDataDir, proxyUrlResolver, proxyAgentResolver);
   }
 
+  private ensureStorageLayout(rootDir: string): void {
+    fs.mkdirSync(path.join(rootDir, 'videos'), { recursive: true });
+    fs.mkdirSync(path.join(rootDir, 'audio'), { recursive: true });
+    fs.mkdirSync(path.join(rootDir, 'thumbs'), { recursive: true });
+  }
+
+  getDefaultStorageRoot(): string {
+    this.ensureStorageLayout(this.defaultMediaLibraryDir);
+    return this.defaultMediaLibraryDir;
+  }
+
   getActiveStorageRoot(): string {
     const custom = this.settingsRepo.get().media.customStorageDir?.trim();
     if (custom) {
       try {
-        fs.mkdirSync(custom, { recursive: true });
-        return custom;
+        const resolved = path.resolve(expandHomeDir(custom));
+        this.ensureStorageLayout(resolved);
+        return resolved;
       } catch {
-        // Fall back to default userDataDir if custom path is unavailable (e.g. unmounted drive)
+        // Fall back to default dedicated media-library folder if custom path is unavailable (e.g. unmounted drive)
       }
     }
-    return this.defaultUserDataDir;
+    return this.getDefaultStorageRoot();
   }
 
   private getActiveDownloadsDir(): string {
-    const dir = path.join(this.getActiveStorageRoot(), 'media-downloads');
+    const dir = path.join(this.getActiveStorageRoot(), 'videos');
     fs.mkdirSync(dir, { recursive: true });
     return dir;
   }
 
   private getActiveAudioCacheDir(): string {
-    const dir = path.join(this.getActiveStorageRoot(), 'media-cache');
+    const dir = path.join(this.getActiveStorageRoot(), 'audio');
     fs.mkdirSync(dir, { recursive: true });
     return dir;
   }
 
   private getActiveThumbsDir(): string {
-    const dir = path.join(this.getActiveStorageRoot(), 'media-thumbs');
+    const dir = path.join(this.getActiveStorageRoot(), 'thumbs');
     fs.mkdirSync(dir, { recursive: true });
     return dir;
   }
 
   private isManagedDownloadPath(filePath?: string): boolean {
     if (!filePath) return false;
+    const activeRoot = this.getActiveStorageRoot();
     const roots = [
+      path.join(activeRoot, 'videos'),
+      path.join(activeRoot, 'media-downloads'),
+      path.join(this.defaultMediaLibraryDir, 'videos'),
+      path.join(this.defaultUserDataDir, 'media-downloads'),
       this.onlineVideo.getDownloadsDir(),
-      path.join(this.getActiveStorageRoot(), 'media-downloads'),
     ];
-    return roots.some((root) => filePath.startsWith(root));
+    return roots.some((root) => isPathInsideDir(filePath, root));
   }
 
   private isManagedAudioPath(filePath?: string): boolean {
     if (!filePath) return false;
+    const activeRoot = this.getActiveStorageRoot();
     const roots = [
-      this.mediaCacheDir,
-      path.join(this.getActiveStorageRoot(), 'media-cache'),
+      path.join(activeRoot, 'audio'),
+      path.join(activeRoot, 'media-cache'),
+      path.join(this.defaultMediaLibraryDir, 'audio'),
+      this.legacyAudioCacheDir,
     ];
-    return roots.some((root) => filePath.startsWith(root));
+    return roots.some((root) => isPathInsideDir(filePath, root));
+  }
+
+  private isManagedThumbPath(filePath?: string): boolean {
+    if (!filePath) return false;
+    const activeRoot = this.getActiveStorageRoot();
+    const roots = [
+      path.join(activeRoot, 'thumbs'),
+      path.join(activeRoot, 'media-thumbs'),
+      path.join(this.defaultMediaLibraryDir, 'thumbs'),
+      this.legacyThumbsDir,
+    ];
+    return roots.some((root) => isPathInsideDir(filePath, root));
+  }
+
+  private isInternalAppManagedPath(filePath?: string): boolean {
+    if (!filePath) return false;
+    return (
+      this.isManagedDownloadPath(filePath) ||
+      this.isManagedAudioPath(filePath) ||
+      this.isManagedThumbPath(filePath) ||
+      isPathInsideDir(filePath, path.join(this.defaultUserDataDir, 'samples'))
+    );
   }
 
   private hydrateSource(src: MediaSource): MediaSource {
@@ -308,20 +390,205 @@ export class MediaService {
     return source;
   }
 
-  deleteMedia(id: string): void {
+  async deleteMedia(id: string, deleteLocalFile = true): Promise<DeleteMediaResult> {
     const removed = this.mediaRepo.deleteSource(id);
-    if (removed?.audioPath && this.isManagedAudioPath(removed.audioPath)) {
-      fs.rmSync(removed.audioPath, { force: true });
+    const deletedFiles: string[] = [];
+    const failedFiles: string[] = [];
+    if (!removed) return { deletedFiles, failedFiles };
+
+    // Safety guard: avoid deleting a file path if another source record still points to it
+    const remainingSources = this.mediaRepo.listSources();
+    const stillReferenced = new Set<string>();
+    for (const s of remainingSources) {
+      if (s.filePath) stillReferenced.add(path.resolve(s.filePath));
+      if (s.audioPath) stillReferenced.add(path.resolve(s.audioPath));
+      if (s.subtitlePath) stillReferenced.add(path.resolve(s.subtitlePath));
+      if (s.thumbnailPath) stillReferenced.add(path.resolve(s.thumbnailPath));
     }
-    if (removed?.filePath && this.isManagedDownloadPath(removed.filePath)) {
-      fs.rmSync(removed.filePath, { force: true });
+
+    const handled = new Set<string>();
+    const removeFile = async (targetPath: string | undefined, preferTrash: boolean): Promise<void> => {
+      if (!targetPath) return;
+      const resolved = path.resolve(targetPath);
+      if (handled.has(resolved) || stillReferenced.has(resolved)) return;
+      handled.add(resolved);
+      if (!fs.existsSync(resolved)) return;
+
+      try {
+        if (preferTrash && this.trashFile) {
+          try {
+            await this.trashFile(resolved);
+            deletedFiles.push(resolved);
+            return;
+          } catch {
+            // Fall through to direct unlink if Trash fails (e.g. external/network volume)
+          }
+        }
+        fs.rmSync(resolved, { force: true });
+        deletedFiles.push(resolved);
+      } catch (err) {
+        console.warn(`[MediaService] Failed to delete file ${resolved}:`, (err as Error).message);
+        failedFiles.push(resolved);
+      }
+    };
+
+    // Always remove internal extracted audio, cover thumbnail, and managed subtitles
+    if (removed.audioPath && this.isManagedAudioPath(removed.audioPath)) {
+      await removeFile(removed.audioPath, false);
     }
-    if (removed?.subtitlePath && this.isManagedDownloadPath(removed.subtitlePath)) {
-      fs.rmSync(removed.subtitlePath, { force: true });
+    if (removed.thumbnailPath && this.isManagedThumbPath(removed.thumbnailPath)) {
+      await removeFile(removed.thumbnailPath, false);
     }
-    if (removed?.thumbnailPath && fs.existsSync(removed.thumbnailPath)) {
-      fs.rmSync(removed.thumbnailPath, { force: true });
+    if (removed.subtitlePath && this.isInternalAppManagedPath(removed.subtitlePath)) {
+      await removeFile(removed.subtitlePath, false);
     }
+
+    // Delete the source video/audio file on disk when requested (default: true)
+    if (deleteLocalFile && removed.filePath) {
+      const isManaged = this.isInternalAppManagedPath(removed.filePath);
+      await removeFile(removed.filePath, !isManaged);
+    }
+
+    return { deletedFiles, failedFiles };
+  }
+
+  /**
+   * Validate, persist, and optionally migrate existing managed media files to a new storage directory.
+   * Passing an empty string resets storage back to the dedicated default `media-library` folder.
+   */
+  setStorageDir(rawDirPath: string, migrateExisting = true): SetStorageDirResult {
+    const trimmed = rawDirPath.trim();
+    const isCustom = trimmed.length > 0;
+    const targetRoot = isCustom
+      ? path.resolve(expandHomeDir(trimmed))
+      : path.resolve(this.defaultMediaLibraryDir);
+
+    // Ensure directory structure exists and is writable before saving setting
+    try {
+      this.ensureStorageLayout(targetRoot);
+      const probe = path.join(targetRoot, `.runear-write-probe-${Date.now()}`);
+      fs.writeFileSync(probe, 'ok', 'utf8');
+      fs.rmSync(probe, { force: true });
+    } catch (err) {
+      throw new Error(
+        `无法写入目标目录「${targetRoot}」：${(err as Error).message}。请检查 macOS 文件夹权限或换选其他目录。`,
+      );
+    }
+
+    const prevRoot = this.getActiveStorageRoot();
+    const prevSettings = this.settingsRepo.get();
+    this.settingsRepo.update({
+      media: {
+        ...prevSettings.media,
+        customStorageDir: isCustom ? targetRoot : '',
+      },
+    });
+
+    let migratedFiles = 0;
+    if (migrateExisting) {
+      const targetVideosDir = path.join(targetRoot, 'videos');
+      const targetAudioDir = path.join(targetRoot, 'audio');
+      const targetThumbsDir = path.join(targetRoot, 'thumbs');
+      const isFromPrevVideos = (p: string): boolean =>
+        this.isManagedDownloadPath(p) ||
+        isPathInsideDir(p, path.join(prevRoot, 'videos')) ||
+        isPathInsideDir(p, path.join(prevRoot, 'media-downloads'));
+      const isFromPrevAudio = (p: string): boolean =>
+        this.isManagedAudioPath(p) ||
+        isPathInsideDir(p, path.join(prevRoot, 'audio')) ||
+        isPathInsideDir(p, path.join(prevRoot, 'media-cache'));
+      const isFromPrevThumbs = (p: string): boolean =>
+        this.isManagedThumbPath(p) ||
+        isPathInsideDir(p, path.join(prevRoot, 'thumbs')) ||
+        isPathInsideDir(p, path.join(prevRoot, 'media-thumbs'));
+
+      const sources = this.mediaRepo.listSources();
+      for (const src of sources) {
+        const patch: Parameters<MediaRepository['updateSource']>[1] = {};
+
+        // Migrate managed video/download file
+        if (
+          src.filePath &&
+          !src.videoSlimmed &&
+          fs.existsSync(src.filePath) &&
+          isFromPrevVideos(src.filePath) &&
+          !isPathInsideDir(src.filePath, targetVideosDir)
+        ) {
+          const dest = path.join(targetVideosDir, path.basename(src.filePath));
+          try {
+            moveFileSafely(src.filePath, dest);
+            patch.filePath = dest;
+            migratedFiles += 1;
+          } catch (err) {
+            console.warn(`[MediaService] Skip migrating video ${src.filePath}:`, (err as Error).message);
+          }
+        }
+
+        // Migrate managed audio cache
+        if (
+          src.audioPath &&
+          fs.existsSync(src.audioPath) &&
+          isFromPrevAudio(src.audioPath) &&
+          !isPathInsideDir(src.audioPath, targetAudioDir)
+        ) {
+          const dest = path.join(targetAudioDir, path.basename(src.audioPath));
+          try {
+            const audioWasPrimary = src.filePath === src.audioPath;
+            moveFileSafely(src.audioPath, dest);
+            patch.audioPath = dest;
+            if (audioWasPrimary) patch.filePath = dest;
+            migratedFiles += 1;
+          } catch (err) {
+            console.warn(`[MediaService] Skip migrating audio ${src.audioPath}:`, (err as Error).message);
+          }
+        }
+
+        // Migrate managed thumbnail
+        if (
+          src.thumbnailPath &&
+          fs.existsSync(src.thumbnailPath) &&
+          isFromPrevThumbs(src.thumbnailPath) &&
+          !isPathInsideDir(src.thumbnailPath, targetThumbsDir)
+        ) {
+          const dest = path.join(targetThumbsDir, path.basename(src.thumbnailPath));
+          try {
+            moveFileSafely(src.thumbnailPath, dest);
+            patch.thumbnailPath = dest;
+            migratedFiles += 1;
+          } catch (err) {
+            console.warn(`[MediaService] Skip migrating thumb ${src.thumbnailPath}:`, (err as Error).message);
+          }
+        }
+
+        // Migrate managed downloaded subtitle
+        if (
+          src.subtitlePath &&
+          fs.existsSync(src.subtitlePath) &&
+          isFromPrevVideos(src.subtitlePath) &&
+          !isPathInsideDir(src.subtitlePath, targetVideosDir)
+        ) {
+          const dest = path.join(targetVideosDir, path.basename(src.subtitlePath));
+          try {
+            moveFileSafely(src.subtitlePath, dest);
+            patch.subtitlePath = dest;
+            migratedFiles += 1;
+          } catch (err) {
+            console.warn(`[MediaService] Skip migrating subtitle ${src.subtitlePath}:`, (err as Error).message);
+          }
+        }
+
+        if (Object.keys(patch).length > 0) {
+          this.mediaRepo.updateSource(src.id, patch);
+        }
+      }
+    }
+
+    return {
+      storageDir: this.getActiveStorageRoot(),
+      isCustom: Boolean(this.settingsRepo.get().media.customStorageDir?.trim()),
+      migratedFiles,
+      stats: this.getStorageStats(),
+    };
   }
 
   /**
@@ -415,8 +682,13 @@ export class MediaService {
       }
     }
 
+    const activeDir = this.getActiveStorageRoot();
+    const defaultDir = this.getDefaultStorageRoot();
+
     return {
-      storageDir: this.getActiveStorageRoot(),
+      storageDir: activeDir,
+      defaultStorageDir: defaultDir,
+      isCustomStorageDir: path.resolve(activeDir) !== path.resolve(defaultDir),
       totalSources: sources.length,
       videoFileCount,
       slimmedCount,
@@ -684,7 +956,7 @@ export class MediaService {
           message: '正在从视频中提取本地音轨...',
           done: false,
         });
-        const targetM4a = path.join(this.mediaCacheDir, `${source.id}.m4a`);
+        const targetM4a = path.join(this.getActiveAudioCacheDir(), `${source.id}.m4a`);
         const extracted = await this.extractor.extractCachedAudio(source.filePath, targetM4a);
         audioPath = extracted.audioPath;
         durationMs = Math.max(durationMs, extracted.durationMs);
@@ -694,7 +966,7 @@ export class MediaService {
       this.mediaRepo.updateSource(source.id, { transcriptStatus: 'transcribing' });
 
       if (req.engine === 'whisper-local') {
-        const wavPath = path.join(this.mediaCacheDir, `${source.id}.16k.wav`);
+        const wavPath = path.join(this.getActiveAudioCacheDir(), `${source.id}.16k.wav`);
         try {
           this.onProgress({
             mediaSourceId: source.id,

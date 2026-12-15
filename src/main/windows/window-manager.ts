@@ -150,6 +150,10 @@ export class WindowManager {
     this.tray.setContextMenu(menu);
   }
 
+  getMainWindow(): BrowserWindow | null {
+    return this.mainWin && !this.mainWin.isDestroyed() ? this.mainWin : null;
+  }
+
   showMainWindow(): BrowserWindow {
     if (this.mainWin && !this.mainWin.isDestroyed()) {
       if (this.mainWin.isMinimized()) this.mainWin.restore();

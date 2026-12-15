@@ -52,6 +52,9 @@ export const SettingsPage: React.FC = () => {
   const [whisperStatus, setWhisperStatus] = useState<WhisperRuntimeStatus | null>(null);
   const [downloaderStatus, setDownloaderStatus] = useState<DownloaderRuntimeStatus | null>(null);
   const [mediaStorageStats, setMediaStorageStats] = useState<MediaStorageStats | null>(null);
+  const [storageDirInput, setStorageDirInput] = useState('');
+  const [storageBusy, setStorageBusy] = useState(false);
+  const [storageFeedback, setStorageFeedback] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
   const [chunkScripts, setChunkScripts] = useState<PlaybackScript[]>([]);
   const [mediaProgress, setMediaProgress] = useState<MediaTaskProgress | null>(null);
   const [mediaBusy, setMediaBusy] = useState<string | null>(null);
@@ -66,7 +69,10 @@ export const SettingsPage: React.FC = () => {
     void window.elsApi.audioHost.getKokoroStatus().then(setKokoroStatus);
     void window.elsApi.media.getWhisperStatus().then(setWhisperStatus);
     void window.elsApi.media.getDownloaderStatus().then(setDownloaderStatus);
-    void window.elsApi.media.getStorageStats().then(setMediaStorageStats);
+    void window.elsApi.media.getStorageStats().then((stats) => {
+      setMediaStorageStats(stats);
+      setStorageDirInput(stats.storageDir);
+    });
     void window.elsApi.scripts
       .list()
       .then((list) => setChunkScripts(list.filter((s) => s.itemType === 'chunk')));
@@ -203,6 +209,59 @@ export const SettingsPage: React.FC = () => {
       });
     } finally {
       setPreviewingVoiceId((cur) => (cur === profile.id ? null : cur));
+    }
+  };
+
+  const applyMediaStorageDir = async (targetDir: string, migrateExisting = true): Promise<void> => {
+    setStorageBusy(true);
+    setStorageFeedback(null);
+    try {
+      const res = await window.elsApi.media.setStorageDir(targetDir, migrateExisting);
+      setMediaStorageStats(res.stats);
+      setStorageDirInput(res.storageDir);
+      setSettings(await window.elsApi.settings.get());
+      setStorageFeedback({
+        kind: 'ok',
+        text: res.isCustom
+          ? `视频存储目录已更新为：${res.storageDir}${res.migratedFiles > 0 ? `（已自动迁移 ${res.migratedFiles} 个已有媒体文件）` : ''}`
+          : `已恢复默认专属存储目录：${res.storageDir}${res.migratedFiles > 0 ? `（已迁移 ${res.migratedFiles} 个已有媒体文件）` : ''}`,
+      });
+    } catch (err) {
+      const msg = ((err as Error).message || '更改存储目录失败').replace(
+        /^Error invoking remote method '[^']+':\s*(Error:\s*)?/,
+        '',
+      );
+      setStorageFeedback({ kind: 'error', text: msg });
+    } finally {
+      setStorageBusy(false);
+    }
+  };
+
+  const handlePickStorageDir = async (): Promise<void> => {
+    setStorageFeedback(null);
+    try {
+      const picked = await window.elsApi.media.pickStorageDir();
+      if (!picked) return;
+      await applyMediaStorageDir(picked, true);
+    } catch (err) {
+      const msg = ((err as Error).message || '打开文件夹选择器失败').replace(
+        /^Error invoking remote method '[^']+':\s*(Error:\s*)?/,
+        '',
+      );
+      setStorageFeedback({ kind: 'error', text: msg });
+    }
+  };
+
+  const handleOpenStorageDir = async (): Promise<void> => {
+    setStorageFeedback(null);
+    try {
+      await window.elsApi.media.openStorageDir();
+    } catch (err) {
+      const msg = ((err as Error).message || '打开目录失败').replace(
+        /^Error invoking remote method '[^']+':\s*(Error:\s*)?/,
+        '',
+      );
+      setStorageFeedback({ kind: 'error', text: msg });
     }
   };
 
@@ -1038,51 +1097,85 @@ export const SettingsPage: React.FC = () => {
           {/* Media Library Storage Location & Disk Usage */}
           <div className="pt-3 border-t border-white/8 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="space-y-0.5">
+              <div className="space-y-0.5 min-w-0">
                 <div className="font-semibold text-slate-100">视频素材库存储目录与空间管理</div>
                 <div className="text-[11px] text-slate-400">
                   {mediaStorageStats
-                    ? `共 ${mediaStorageStats.totalSources} 个素材 · 视频文件 ${formatBytes(mediaStorageStats.videoBytes)} · 轻音轨 ${formatBytes(mediaStorageStats.audioBytes)} · 位置：${mediaStorageStats.storageDir}`
+                    ? `共 ${mediaStorageStats.totalSources} 个素材 · 视频文件 ${formatBytes(mediaStorageStats.videoBytes)} · 轻音轨 ${formatBytes(mediaStorageStats.audioBytes)}${mediaStorageStats.isCustomStorageDir ? ' · 自定义目录' : ' · 默认专属文件夹'}`
                     : '正在统计媒体库占用...'}
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
-                  onClick={async () => {
-                    const picked = await window.elsApi.media.pickStorageDir();
-                    if (!picked) return;
-                    await updateSettings({
-                      media: { ...settings.media, customStorageDir: picked },
-                    });
-                    setMediaStorageStats(await window.elsApi.media.getStorageStats());
-                  }}
-                  className="px-2.5 py-1 rounded-lg bg-white/8 hover:bg-white/14 border border-white/10 text-slate-200 transition"
+                  type="button"
+                  disabled={storageBusy}
+                  onClick={() => void handlePickStorageDir()}
+                  className="px-2.5 py-1 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 disabled:opacity-50 border border-indigo-400/35 text-indigo-100 font-medium transition flex items-center gap-1"
                 >
+                  {storageBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : null}
                   更改存储目录
                 </button>
-                {settings.media.customStorageDir && (
+                {mediaStorageStats?.isCustomStorageDir && (
                   <button
-                    onClick={async () => {
-                      await updateSettings({
-                        media: { ...settings.media, customStorageDir: '' },
-                      });
-                      setMediaStorageStats(await window.elsApi.media.getStorageStats());
-                    }}
-                    className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-slate-400 transition"
+                    type="button"
+                    disabled={storageBusy}
+                    onClick={() => void applyMediaStorageDir('', true)}
+                    className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 disabled:opacity-50 border border-white/10 text-slate-300 transition"
                   >
                     恢复默认
                   </button>
                 )}
                 <button
-                  onClick={() => void window.elsApi.media.openStorageDir()}
-                  className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 transition"
+                  type="button"
+                  disabled={storageBusy}
+                  onClick={() => void handleOpenStorageDir()}
+                  className="px-2.5 py-1 rounded-lg bg-white/6 hover:bg-white/12 disabled:opacity-50 border border-white/10 text-slate-200 transition"
                 >
                   打开目录
                 </button>
               </div>
             </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                value={storageDirInput}
+                onChange={(e) => setStorageDirInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && storageDirInput.trim()) {
+                    void applyMediaStorageDir(storageDirInput, true);
+                  }
+                }}
+                placeholder={mediaStorageStats?.defaultStorageDir || '~/Library/Application Support/RunEar/media-library'}
+                className="flex-1 min-w-[240px] rounded-lg bg-black/40 border border-white/10 px-2.5 py-1.5 text-slate-100 font-mono text-[11px] focus:outline-none focus:border-indigo-400"
+              />
+              <button
+                type="button"
+                disabled={
+                  storageBusy ||
+                  !storageDirInput.trim() ||
+                  storageDirInput.trim() === mediaStorageStats?.storageDir
+                }
+                onClick={() => void applyMediaStorageDir(storageDirInput, true)}
+                className="px-3 py-1.5 rounded-lg bg-white/8 hover:bg-white/14 disabled:opacity-40 border border-white/10 text-slate-200 text-[11px] font-medium transition"
+              >
+                应用路径
+              </button>
+            </div>
+
+            {storageFeedback && (
+              <div
+                className={`rounded-lg px-3 py-1.5 text-[11px] border ${
+                  storageFeedback.kind === 'ok'
+                    ? 'bg-emerald-500/12 border-emerald-400/30 text-emerald-200'
+                    : 'bg-rose-500/15 border-rose-500/30 text-rose-200'
+                }`}
+              >
+                {storageFeedback.text}
+              </div>
+            )}
+
             <p className="text-[10.5px] text-slate-500">
-              提示：导入 100+ 视频时，可在「视频精听 → 素材库」一键将已学视频瘦身为纯音频（省 95% 空间，原声音轨、字幕和悬浮窗磨耳朵 100% 保留），或直接把存储目录指到外接硬盘/大容量目录。
+              默认存放在独立专属文件夹（videos / audio / thumbs 分类管理），支持直接选文件夹或手动输入路径（如 ~/Movies/RunEar 或外接硬盘）；切换目录时会自动迁移已有托管视频与音轨。
             </p>
           </div>
         </div>
