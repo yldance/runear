@@ -100,8 +100,11 @@ export class WhisperService {
 
     await new Promise<void>((resolve, reject) => {
       const child = spawn(brewPath, ['install', 'whisper-cpp'], {
-        env: { ...process.env, HOMEBREW_NO_AUTO_UPDATE: '1' },
+        env: { ...process.env, HOMEBREW_NO_AUTO_UPDATE: '1', HOMEBREW_ASK: '' },
+        stdio: ['pipe', 'pipe', 'pipe'],
       });
+      // In case a user's Homebrew config asks for [y/n] confirmation
+      child.stdin?.end('y\n');
 
       let lastLine = '';
       const handleChunk = (buf: Buffer): void => {

@@ -143,8 +143,9 @@ if (!fs.existsSync(electronAppSrc)) {
   throw new Error('Electron.app not found in node_modules/electron/dist. Run npm install first.');
 }
 
-console.log('2/6 Generating macOS AppIcon.icns...');
-const icnsPath = generateIcns();
+console.log('2/6 Preparing macOS AppIcon.icns (Electron atom icon)...');
+const electronIcnsPath = path.join(electronAppSrc, 'Contents', 'Resources', 'electron.icns');
+const icnsPath = fs.existsSync(electronIcnsPath) ? electronIcnsPath : generateIcns();
 
 console.log('3/6 Assembling standalone macOS .app bundle...');
 fs.mkdirSync(distDir, { recursive: true });
@@ -210,7 +211,7 @@ setPlistKey(plistPath, 'CFBundleDisplayName', APP_NAME);
 setPlistKey(plistPath, 'CFBundleIdentifier', BUNDLE_ID);
 setPlistKey(plistPath, 'CFBundleVersion', VERSION);
 setPlistKey(plistPath, 'CFBundleShortVersionString', VERSION);
-setPlistKey(plistPath, 'CFBundleIconFile', 'AppIcon.icns');
+setPlistKey(plistPath, 'CFBundleIconFile', 'electron.icns');
 
 console.log('5/6 Ad-hoc codesigning .app for Apple Silicon macOS...');
 run('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', appBundlePath]);
