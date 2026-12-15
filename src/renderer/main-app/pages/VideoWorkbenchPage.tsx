@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowLeft,
   BookPlus,
   Check,
   CheckCircle2,
+  ChevronDown,
   Cpu,
   Download,
   Edit3,
@@ -11,10 +13,17 @@ import {
   EyeOff,
   FileText,
   Film,
+  FolderOpen,
   FolderUp,
+  Globe,
+  HardDrive,
   Headphones,
+  LayoutGrid,
+  Link2,
   Loader2,
+  Maximize2,
   Merge,
+  Minimize2,
   Music,
   Pause,
   PictureInPicture2,
@@ -23,6 +32,7 @@ import {
   Repeat,
   RotateCcw,
   Save,
+  Scissors,
   Search,
   Settings,
   SkipBack,
@@ -45,12 +55,48 @@ import type { SessionFilter } from '@shared/models/session';
 import type { AppSettings } from '@shared/models/settings';
 import {
   WHISPER_MODELS,
+  type CookieBrowser,
+  type DownloaderRuntimeStatus,
   type MediaSource,
+  type MediaSourcePlatform,
+  type MediaStorageStats,
   type MediaTaskProgress,
   type WhisperModelId,
   type WhisperRuntimeStatus,
 } from '@shared/models/media';
 import { formatMsDisplay } from '@shared/engine/subtitle-parser';
+import { extractVideoUrlFromInput } from '@shared/engine/video-url-parser';
+
+const COOKIE_BROWSER_OPTIONS: Array<{ value: CookieBrowser; label: string }> = [
+  { value: 'none', label: '不使用（默认直连）' },
+  { value: 'chrome', label: 'Chrome 浏览器 Cookie' },
+  { value: 'edge', label: 'Edge 浏览器 Cookie' },
+  { value: 'arc', label: 'Arc 浏览器 Cookie' },
+  { value: 'brave', label: 'Brave 浏览器 Cookie' },
+  { value: 'firefox', label: 'Firefox 浏览器 Cookie' },
+  { value: 'safari', label: 'Safari（需完全磁盘权限）' },
+];
+
+function platformBadge(platform?: MediaSourcePlatform): { label: string; cls: string } | null {
+  switch (platform) {
+    case 'youtube':
+      return { label: 'YT', cls: 'bg-rose-500/20 text-rose-200 border-rose-400/30' };
+    case 'bilibili':
+      return { label: 'B站', cls: 'bg-sky-500/20 text-sky-200 border-sky-400/30' };
+    case 'douyin':
+      return { label: '抖音', cls: 'bg-fuchsia-500/20 text-fuchsia-200 border-fuchsia-400/30' };
+    case 'tiktok':
+      return { label: 'TT', cls: 'bg-pink-500/20 text-pink-200 border-pink-400/30' };
+    case 'twitter':
+      return { label: 'X', cls: 'bg-slate-500/25 text-slate-200 border-slate-400/30' };
+    case 'xiaohongshu':
+      return { label: '小红书', cls: 'bg-red-500/20 text-red-200 border-red-400/30' };
+    case 'web':
+      return { label: '链接', cls: 'bg-indigo-500/20 text-indigo-200 border-indigo-400/30' };
+    default:
+      return null;
+  }
+}
 
 type PlayMode = 'loop_sentence' | 'pause_after' | 'continuous';
 type SubtitleViewMode = 'bilingual' | 'en_only' | 'blind';
@@ -79,6 +125,25 @@ interface WordPopupState {
   form: WordItemPayload;
 }
 
+type LibrarySortKey = 'recent_played' | 'recent_added' | 'most_hard' | 'largest';
+type PlatformFilterKey = 'all' | 'douyin' | 'bilibili' | 'youtube' | 'local';
+
+function formatFileSize(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function formatIpcError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err ?? '未知错误');
+  return raw
+    .replace(/^Error invoking remote method '[^']+':\s*/i, '')
+    .replace(/^Error:\s*/i, '')
+    .trim();
+}
+
 function tokenizeSentenceWords(text: string): Array<{ text: string; isWord: boolean; clean: string }> {
   const parts = text.split(/([A-Za-z]+(?:['’-][A-Za-z]+)*)/g);
   return parts
@@ -92,11 +157,20 @@ function tokenizeSentenceWords(text: string): Array<{ text: string; isWord: bool
 export const VideoWorkbenchPage: React.FC<VideoWorkbenchPageProps> = ({ onGoToSettings }) => {
   const [sources, setSources] = useState<MediaSource[]>([]);
   const [selectedSourceId, setSelectedSourceId] = useState<string>('');
+  const [viewMode, setViewMode] = useState<'studio' | 'library'>('studio');
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [switcherQuery, setSwitcherQuery] = useState('');
+  const [libraryQuery, setLibraryQuery] = useState('');
+  const [libraryPlatform, setLibraryPlatform] = useState<PlatformFilterKey>('all');
+  const [librarySort, setLibrarySort] = useState<LibrarySortKey>('recent_played');
+  const [storageStats, setStorageStats] = useState<MediaStorageStats | null>(null);
+
   const [sentences, setSentences] = useState<ChunkStudyItem[]>([]);
   const [filter, setFilter] = useState<SessionFilter>('all');
   const [search, setSearch] = useState('');
 
   const [whisperStatus, setWhisperStatus] = useState<WhisperRuntimeStatus | null>(null);
+  const [downloaderStatus, setDownloaderStatus] = useState<DownloaderRuntimeStatus | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [wordbooks, setWordbooks] = useState<CollectionWithStats[]>([]);
 
@@ -109,6 +183,8 @@ export const VideoWorkbenchPage: React.FC<VideoWorkbenchPageProps> = ({ onGoToSe
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTimeMs, setCurrentTimeMs] = useState(0);
   const [mediaDurationMs, setMediaDurationMs] = useState(0);
+  const [videoOrientation, setVideoOrientation] = useState<'landscape' | 'portrait'>('landscape');
+  const [videoExpanded, setVideoExpanded] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1.0);
   const [playMode, setPlayMode] = useState<PlayMode>('loop_sentence');
   const [subtitleMode, setSubtitleMode] = useState<SubtitleViewMode>('bilingual');
@@ -122,6 +198,15 @@ export const VideoWorkbenchPage: React.FC<VideoWorkbenchPageProps> = ({ onGoToSe
 
   // Modals & editors
   const [whisperSetupOpen, setWhisperSetupOpen] = useState(false);
+  const [urlImportOpen, setUrlImportOpen] = useState(false);
+  const [urlInput, setUrlInput] = useState('');
+  const [urlCustomTitle, setUrlCustomTitle] = useState('');
+  const [urlCookieBrowser, setUrlCookieBrowser] = useState<CookieBrowser>('none');
+  const [urlPreferRemoteSub, setUrlPreferRemoteSub] = useState(true);
+  const [urlAutoTranscribe, setUrlAutoTranscribe] = useState(true);
+  const [urlAudioOnly, setUrlAudioOnly] = useState(false);
+  const [urlAdvancedOpen, setUrlAdvancedOpen] = useState(false);
+  const [urlModalError, setUrlModalError] = useState<string | null>(null);
   const [editingSentence, setEditingSentence] = useState<{
     id: string;
     transcript: string;
@@ -165,8 +250,12 @@ export const VideoWorkbenchPage: React.FC<VideoWorkbenchPageProps> = ({ onGoToSe
 
   const refreshSources = useCallback(
     async (focusId?: string) => {
-      const list = await window.elsApi.media.listSources();
+      const [list, stats] = await Promise.all([
+        window.elsApi.media.listSources(),
+        window.elsApi.media.getStorageStats(),
+      ]);
       setSources(list);
+      setStorageStats(stats);
       const nextId = focusId || selectedSourceId || list[0]?.id || '';
       if (nextId && list.some((s) => s.id === nextId)) {
         setSelectedSourceId(nextId);
@@ -178,6 +267,48 @@ export const VideoWorkbenchPage: React.FC<VideoWorkbenchPageProps> = ({ onGoToSe
     },
     [selectedSourceId],
   );
+
+  const openSourceInStudio = useCallback((sourceId: string) => {
+    setSelectedSourceId(sourceId);
+    setViewMode('studio');
+    setSwitcherOpen(false);
+    setSwitcherQuery('');
+    void window.elsApi.media.touchLastPlayed(sourceId);
+  }, []);
+
+  const filteredLibrarySources = useMemo(() => {
+    const q = libraryQuery.trim().toLowerCase();
+    const filtered = sources.filter((src) => {
+      if (libraryPlatform !== 'all') {
+        const plat = src.sourcePlatform || 'local';
+        if (plat !== libraryPlatform) return false;
+      }
+      if (!q) return true;
+      return src.title.toLowerCase().includes(q) || (src.sourceUrl ?? '').toLowerCase().includes(q);
+    });
+
+    return [...filtered].sort((a, b) => {
+      if (librarySort === 'recent_played') {
+        return (b.lastPlayedAt ?? b.updatedAt) - (a.lastPlayedAt ?? a.updatedAt);
+      }
+      if (librarySort === 'most_hard') {
+        return b.hardCount - a.hardCount || b.updatedAt - a.updatedAt;
+      }
+      if (librarySort === 'largest') {
+        return b.fileSizeBytes + b.audioSizeBytes - (a.fileSizeBytes + a.audioSizeBytes);
+      }
+      return b.createdAt - a.createdAt;
+    });
+  }, [sources, libraryQuery, libraryPlatform, librarySort]);
+
+  const switcherSources = useMemo(() => {
+    const q = switcherQuery.trim().toLowerCase();
+    const sorted = [...sources].sort(
+      (a, b) => (b.lastPlayedAt ?? b.updatedAt) - (a.lastPlayedAt ?? a.updatedAt),
+    );
+    if (!q) return sorted;
+    return sorted.filter((s) => s.title.toLowerCase().includes(q));
+  }, [sources, switcherQuery]);
 
   const refreshSentences = useCallback(async (sourceId: string) => {
     if (!sourceId) {
@@ -193,13 +324,20 @@ export const VideoWorkbenchPage: React.FC<VideoWorkbenchPageProps> = ({ onGoToSe
   useEffect(() => {
     void refreshSources();
     void window.elsApi.media.getWhisperStatus().then(setWhisperStatus);
-    void window.elsApi.settings.get().then(setSettings);
+    void window.elsApi.media.getDownloaderStatus().then(setDownloaderStatus);
+    void window.elsApi.settings.get().then((s) => {
+      setSettings(s);
+      setUrlCookieBrowser(s.media.downloader.cookieBrowser);
+      setUrlPreferRemoteSub(s.media.downloader.preferRemoteSubtitles);
+      setUrlAutoTranscribe(s.media.downloader.autoTranscribeAfterDownload);
+    });
     void window.elsApi.wordbooks.list('wordbook').then(setWordbooks);
 
     const unsub = window.elsApi.media.onTaskProgress((progress) => {
       setTaskProgress(progress);
       if (progress.done && !progress.error) {
         void window.elsApi.media.getWhisperStatus().then(setWhisperStatus);
+        void window.elsApi.media.getDownloaderStatus().then(setDownloaderStatus);
       }
     });
     return unsub;
@@ -212,6 +350,7 @@ export const VideoWorkbenchPage: React.FC<VideoWorkbenchPageProps> = ({ onGoToSe
     }
     setIsPlaying(false);
     setCurrentTimeMs(0);
+    setVideoOrientation('landscape');
     setMediaDurationMs(selectedSource?.durationMs ?? 0);
     setWordPopup(null);
     if (selectedSourceId) {
@@ -376,7 +515,7 @@ export const VideoWorkbenchPage: React.FC<VideoWorkbenchPageProps> = ({ onGoToSe
       ) {
         return;
       }
-      if (editingSentence || whisperSetupOpen) return;
+      if (editingSentence || whisperSetupOpen || urlImportOpen || viewMode === 'library') return;
       if (!selectedSource) return;
 
       if (e.code === 'Space') {
@@ -424,6 +563,8 @@ export const VideoWorkbenchPage: React.FC<VideoWorkbenchPageProps> = ({ onGoToSe
     selectedSource,
     editingSentence,
     whisperSetupOpen,
+    urlImportOpen,
+    viewMode,
     togglePlayPause,
     goPrevSentence,
     goNextSentence,
@@ -440,6 +581,7 @@ export const VideoWorkbenchPage: React.FC<VideoWorkbenchPageProps> = ({ onGoToSe
       const created = await window.elsApi.media.importMedia({ filePath });
       await refreshSources(created.id);
       await refreshSentences(created.id);
+      setViewMode('studio');
       showToast(
         'ok',
         created.sentenceCount > 0
@@ -457,6 +599,68 @@ export const VideoWorkbenchPage: React.FC<VideoWorkbenchPageProps> = ({ onGoToSe
     const filePath = await window.elsApi.media.pickMediaFile();
     if (!filePath) return;
     await handleImportFilePath(filePath);
+  };
+
+  const parsedUrlPreview = useMemo(() => extractVideoUrlFromInput(urlInput), [urlInput]);
+
+  const handleInstallDownloader = async (): Promise<void> => {
+    setBusyAction('install-downloader');
+    setUrlModalError(null);
+    try {
+      const next = await window.elsApi.media.installDownloaderViaBrew();
+      setDownloaderStatus(next);
+      showToast('ok', 'yt-dlp + ffmpeg 链接解析引擎已安装就绪！');
+    } catch (err) {
+      setUrlModalError(formatIpcError(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleImportFromUrl = async (): Promise<void> => {
+    if (!parsedUrlPreview) {
+      setUrlModalError('请先粘贴包含 https:// 的 YouTube、B站或抖音视频链接（支持直接粘贴手机分享口令）');
+      return;
+    }
+    setBusyAction('import-url');
+    setUrlModalError(null);
+    setNotice(null);
+    try {
+      const res = await window.elsApi.media.importFromUrl({
+        rawInput: urlInput,
+        title: urlCustomTitle.trim() || undefined,
+        cookieBrowser: urlCookieBrowser,
+        preferRemoteSubtitles: urlPreferRemoteSub,
+        autoTranscribe: urlAutoTranscribe,
+        audioOnly: urlAudioOnly,
+      });
+      await refreshSources(res.source.id);
+      await refreshSentences(res.source.id);
+      setViewMode('studio');
+      setUrlImportOpen(false);
+      setUrlInput('');
+      setUrlCustomTitle('');
+      showToast(
+        'ok',
+        res.reusedExisting
+          ? `该链接之前已导入本地，已直接打开「${res.source.title}」（0 重复下载）`
+          : res.sentenceCount > 0
+            ? `已解析导入「${res.source.title}」并生成 ${res.sentenceCount} 句精听时间轴（已永久保存本地）！`
+            : `已下载导入「${res.source.title}」，点击「本地 Whisper 识别」即可生成逐句字幕`,
+      );
+    } catch (err) {
+      const cleanMsg = formatIpcError(err);
+      setUrlModalError(cleanMsg);
+      if (cleanMsg.includes('高级选项') || cleanMsg.includes('Cookie')) {
+        setUrlAdvancedOpen(true);
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleCancelUrlDownload = async (): Promise<void> => {
+    await window.elsApi.media.cancelUrlDownload();
   };
 
   const handleDropFile = async (e: React.DragEvent): Promise<void> => {
@@ -697,17 +901,17 @@ export const VideoWorkbenchPage: React.FC<VideoWorkbenchPageProps> = ({ onGoToSe
     });
   };
 
-  const handlePushToFloating = async (pushFilter: SessionFilter): Promise<void> => {
-    if (!selectedSource) return;
-    // Pause local video player first so audio doesn't double up
+  const handlePushSourceToFloating = async (
+    src: MediaSource,
+    pushFilter: SessionFilter,
+  ): Promise<void> => {
     mediaRef.current?.pause();
     clearLoopDelay();
-
     try {
       const currentSettings = settings ?? (await window.elsApi.settings.get());
       await window.elsApi.playback.startSession(
         {
-          collectionId: selectedSource.collectionId,
+          collectionId: src.collectionId,
           filter: pushFilter,
           batchSize: 'all',
           order: 'sequential',
@@ -721,9 +925,71 @@ export const VideoWorkbenchPage: React.FC<VideoWorkbenchPageProps> = ({ onGoToSe
         },
         true,
       );
-      showToast('ok', '已推送到桌面置顶悬浮窗开始磨耳朵！现在可以切去办公，全局快捷键照常生效。');
+      showToast('ok', `已将「${src.title}」推送到桌面置顶悬浮窗开始磨耳朵！`);
     } catch (err) {
-      showToast('error', (err as Error).message);
+      showToast('error', formatIpcError(err));
+    }
+  };
+
+  const handlePushToFloating = async (pushFilter: SessionFilter): Promise<void> => {
+    if (!selectedSource) return;
+    await handlePushSourceToFloating(selectedSource, pushFilter);
+  };
+
+  const handleSlimSource = async (src: MediaSource): Promise<void> => {
+    if (
+      !window.confirm(
+        `将「${src.title}」瘦身为纯音频模式？\n\n将释放原视频画面文件（约 ${formatFileSize(src.fileSizeBytes)}），但 100% 保留原声音轨、所有逐句字幕、翻译、连读笔记和悬浮窗磨耳朵！`,
+      )
+    ) {
+      return;
+    }
+    setBusyAction(`slim-${src.id}`);
+    try {
+      const res = await window.elsApi.media.slimToAudio(src.id);
+      await refreshSources(res.source.id);
+      showToast(
+        'ok',
+        `已瘦身为纯音频模式，释放了 ${formatFileSize(res.freedBytes)} 空间，所有句子与原声完好保留！`,
+      );
+    } catch (err) {
+      showToast('error', `瘦身失败：${formatIpcError(err)}`);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleBatchSlim = async (): Promise<void> => {
+    if (!storageStats || storageStats.reclaimableBytes <= 0) return;
+    if (
+      !window.confirm(
+        `确定将全部 ${storageStats.videoFileCount} 个托管下载视频瘦身为纯音频模式吗？\n\n预计可释放 ${formatFileSize(storageStats.reclaimableBytes)} 硬盘空间，所有原声音轨、逐句字幕、翻译和悬浮窗复习 100% 保留！`,
+      )
+    ) {
+      return;
+    }
+    setBusyAction('batch-slim');
+    try {
+      const res = await window.elsApi.media.batchSlimToAudio();
+      await refreshSources();
+      showToast(
+        'ok',
+        `批量瘦身完成：已处理 ${res.slimmedCount} 个视频，共释放 ${formatFileSize(res.freedBytes)} 硬盘空间！`,
+      );
+    } catch (err) {
+      showToast('error', `批量瘦身失败：${formatIpcError(err)}`);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleToggleFullscreen = (): void => {
+    const el = mediaRef.current;
+    if (!el) return;
+    if (document.fullscreenElement) {
+      void document.exitFullscreen();
+    } else if (el.requestFullscreen) {
+      void el.requestFullscreen();
     }
   };
 
@@ -836,73 +1102,191 @@ export const VideoWorkbenchPage: React.FC<VideoWorkbenchPageProps> = ({ onGoToSe
       onDragLeave={() => setDragOver(false)}
       onDrop={(e) => void handleDropFile(e)}
     >
-      {/* Top Library & Import Bar */}
-      <div className="shrink-0 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#141822] border border-white/8 px-4 py-3">
-        <div className="flex items-center gap-2.5 min-w-0 flex-1 overflow-x-auto">
+      {/* Top Bar: Library Switcher + Import Actions + Engine Status */}
+      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 rounded-2xl bg-[#141822] border border-white/8 px-3.5 py-2.5 relative z-20">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          {/* Library Grid <-> Studio Toggle */}
+          {sources.length > 0 && (
+            <button
+              onClick={() => {
+                setSwitcherOpen(false);
+                setViewMode((m) => (m === 'library' ? 'studio' : 'library'));
+              }}
+              className={`shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition ${
+                viewMode === 'library'
+                  ? 'bg-indigo-500/25 border-indigo-400/45 text-indigo-100'
+                  : 'bg-white/6 hover:bg-white/10 border-white/10 text-slate-200'
+              }`}
+              title={viewMode === 'library' ? '返回当前精听工作台' : '打开视频素材库（管理全部已保存视频）'}
+            >
+              {viewMode === 'library' ? (
+                <>
+                  <ArrowLeft className="w-3.5 h-3.5" /> 返回精听
+                </>
+              ) : (
+                <>
+                  <LayoutGrid className="w-3.5 h-3.5 text-indigo-300" /> 素材库 ({sources.length})
+                </>
+              )}
+            </button>
+          )}
+
+          {/* Quick Video Switcher Dropdown (in Studio mode, handles 100+ videos effortlessly) */}
+          {viewMode === 'studio' && selectedSource && (
+            <div className="relative min-w-0 max-w-[340px] flex-1">
+              <button
+                onClick={() => setSwitcherOpen((o) => !o)}
+                className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-black/35 hover:bg-black/50 border border-white/12 text-xs text-white transition"
+                title="点击快速切换其他已保存的视频"
+              >
+                <div className="flex items-center gap-1.5 min-w-0">
+                  {(() => {
+                    const pBadge = platformBadge(selectedSource.sourcePlatform);
+                    return pBadge ? (
+                      <span className={`text-[9.5px] px-1.5 py-0.2 rounded border shrink-0 ${pBadge.cls}`}>
+                        {pBadge.label}
+                      </span>
+                    ) : null;
+                  })()}
+                  <span className="truncate font-semibold">{selectedSource.title}</span>
+                  <span className="shrink-0 text-[10px] px-1.5 py-0.2 rounded bg-white/8 text-slate-400">
+                    {selectedSource.sentenceCount}句
+                  </span>
+                </div>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform ${
+                    switcherOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {switcherOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-30"
+                    onClick={() => setSwitcherOpen(false)}
+                  />
+                  <div className="absolute left-0 top-full mt-1.5 w-[380px] max-w-[85vw] rounded-2xl bg-[#111520] border border-white/15 shadow-2xl z-40 overflow-hidden">
+                    <div className="p-2.5 border-b border-white/8 flex items-center gap-2">
+                      <div className="relative flex-1">
+                        <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                        <input
+                          autoFocus
+                          value={switcherQuery}
+                          onChange={(e) => setSwitcherQuery(e.target.value)}
+                          placeholder={`搜索全部 ${sources.length} 个已保存视频...`}
+                          className="w-full rounded-lg bg-black/45 border border-white/10 pl-8 pr-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-400"
+                        />
+                      </div>
+                      <button
+                        onClick={() => {
+                          setSwitcherOpen(false);
+                          setViewMode('library');
+                        }}
+                        className="shrink-0 px-2.5 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 text-[11px] text-indigo-200 font-medium"
+                      >
+                        全部管理
+                      </button>
+                    </div>
+                    <div className="max-h-[320px] overflow-y-auto p-1.5 space-y-1">
+                      {switcherSources.map((src) => {
+                        const isCur = src.id === selectedSourceId;
+                        const pBadge = platformBadge(src.sourcePlatform);
+                        return (
+                          <div
+                            key={src.id}
+                            onClick={() => openSourceInStudio(src.id)}
+                            className={`flex items-center gap-2.5 p-2 rounded-xl cursor-pointer transition ${
+                              isCur
+                                ? 'bg-indigo-500/22 border border-indigo-400/40'
+                                : 'hover:bg-white/6 border border-transparent'
+                            }`}
+                          >
+                            <div className="w-12 h-8 rounded-lg bg-black border border-white/10 overflow-hidden shrink-0 flex items-center justify-center">
+                              {src.thumbnailPath ? (
+                                <img
+                                  src={`els-media://thumb/${encodeURIComponent(src.id)}`}
+                                  alt=""
+                                  className="w-full h-full object-contain"
+                                />
+                              ) : src.mediaType === 'audio' ? (
+                                <Music className="w-3.5 h-3.5 text-sky-300" />
+                              ) : (
+                                <Film className="w-3.5 h-3.5 text-indigo-300" />
+                              )}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                {pBadge && (
+                                  <span className={`text-[9px] px-1 rounded border shrink-0 ${pBadge.cls}`}>
+                                    {pBadge.label}
+                                  </span>
+                                )}
+                                <span className="text-xs font-medium text-white truncate">
+                                  {src.title}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2 text-[10px] text-slate-400 mt-0.5">
+                                <span>{src.sentenceCount > 0 ? `${src.sentenceCount} 句` : '待识别'}</span>
+                                {src.durationMs > 0 && <span>· {formatMsDisplay(src.durationMs)}</span>}
+                                {src.videoSlimmed ? (
+                                  <span className="text-emerald-300">· 纯音频省空间</span>
+                                ) : src.fileSizeBytes > 0 ? (
+                                  <span>· {formatFileSize(src.fileSizeBytes)}</span>
+                                ) : null}
+                              </div>
+                            </div>
+                            {isCur && <Check className="w-3.5 h-3.5 text-indigo-300 shrink-0" />}
+                          </div>
+                        );
+                      })}
+                      {switcherSources.length === 0 && (
+                        <div className="py-6 text-center text-xs text-slate-500">没有匹配的视频</div>
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* Import Buttons */}
+          <button
+            disabled={busyAction !== null}
+            onClick={() => {
+              setUrlModalError(null);
+              setUrlImportOpen(true);
+            }}
+            className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 disabled:opacity-50 border border-sky-400/35 text-sky-100 text-xs font-semibold transition"
+            title="粘贴 YouTube / B站 / 抖音链接或分享文本一键解析导入"
+          >
+            {busyAction === 'import-url' ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Link2 className="w-3.5 h-3.5" />
+            )}
+            粘贴链接
+          </button>
+
           <button
             disabled={busyAction !== null}
             onClick={() => void handlePickMedia()}
-            className="shrink-0 flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 disabled:opacity-50 text-white text-xs font-semibold shadow-sm transition"
+            className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 disabled:opacity-50 text-white text-xs font-semibold shadow-sm transition"
           >
             {busyAction === 'import' ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
             ) : (
               <FolderUp className="w-3.5 h-3.5" />
             )}
-            上传视频 / 音频
+            上传本地
           </button>
-
-          <div className="h-5 w-px bg-white/10 shrink-0" />
-
-          {sources.length === 0 ? (
-            <span className="text-xs text-slate-400">
-              拖入本地 `.mp4 / .mov / .mp3 / .m4a`（支持同目录自动匹配 `.srt/.vtt` 字幕）
-            </span>
-          ) : (
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-              {sources.map((src) => {
-                const active = src.id === selectedSourceId;
-                return (
-                  <div
-                    key={src.id}
-                    onClick={() => setSelectedSourceId(src.id)}
-                    className={`group shrink-0 flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs cursor-pointer transition ${
-                      active
-                        ? 'bg-indigo-500/20 border-indigo-400/45 text-white'
-                        : 'bg-white/4 border-white/8 text-slate-300 hover:bg-white/8'
-                    }`}
-                  >
-                    {src.mediaType === 'audio' ? (
-                      <Music className="w-3.5 h-3.5 text-sky-300 shrink-0" />
-                    ) : (
-                      <Film className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
-                    )}
-                    <span className="max-w-[160px] truncate font-medium">{src.title}</span>
-                    <span className="text-[10px] px-1.5 py-0.2 rounded bg-black/35 text-slate-400">
-                      {src.sentenceCount > 0 ? `${src.sentenceCount}句` : '待识别'}
-                    </span>
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handleDeleteSource(src);
-                      }}
-                      title="删除此视频记录"
-                      className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-rose-500/25 text-slate-400 hover:text-rose-300 transition"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
         </div>
 
         {/* Engine readiness pills */}
-        <div className="shrink-0 flex items-center gap-2 text-[11px]">
+        <div className="shrink-0 flex items-center gap-1.5 text-[11px]">
           <button
             onClick={() => setWhisperSetupOpen(true)}
-            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border transition ${
+            className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg border transition ${
               isWhisperReady
                 ? 'bg-emerald-500/12 border-emerald-400/30 text-emerald-200 hover:bg-emerald-500/20'
                 : 'bg-amber-500/12 border-amber-400/30 text-amber-200 hover:bg-amber-500/20'
@@ -910,20 +1294,20 @@ export const VideoWorkbenchPage: React.FC<VideoWorkbenchPageProps> = ({ onGoToSe
             title="管理本地 Whisper 离线转写引擎与模型"
           >
             <Cpu className="w-3.5 h-3.5" />
-            {isWhisperReady ? `Whisper 离线就绪 (${whisperStatus?.activeModel})` : '配置本地 Whisper'}
+            {isWhisperReady ? `Whisper (${whisperStatus?.activeModel})` : '配置 Whisper'}
           </button>
 
           <button
             onClick={onGoToSettings}
-            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border transition ${
+            className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg border transition ${
               hasGeminiKey
                 ? 'bg-sky-500/12 border-sky-400/30 text-sky-200 hover:bg-sky-500/20'
                 : 'bg-white/5 border-white/10 text-slate-400 hover:text-slate-200'
             }`}
-            title="在偏好设置中配置免费 Gemini API Key"
+            title="在偏好设置中配置免费 Gemini API Key 与媒体库存储目录"
           >
             <Sparkles className="w-3.5 h-3.5" />
-            {hasGeminiKey ? 'Gemini AI 已连接' : '配置 Gemini（可选）'}
+            {hasGeminiKey ? 'Gemini' : 'AI设置'}
           </button>
         </div>
       </div>
@@ -984,6 +1368,16 @@ export const VideoWorkbenchPage: React.FC<VideoWorkbenchPageProps> = ({ onGoToSe
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
             <button
+              onClick={() => {
+                setUrlModalError(null);
+                setUrlImportOpen(true);
+              }}
+              className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-sm font-semibold shadow-lg shadow-sky-500/25 transition"
+            >
+              <Link2 className="w-4 h-4" />
+              粘贴 YouTube / B站 / 抖音链接
+            </button>
+            <button
               onClick={() => void handlePickMedia()}
               className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-sm font-semibold shadow-lg shadow-indigo-500/25 transition"
             >
@@ -995,7 +1389,7 @@ export const VideoWorkbenchPage: React.FC<VideoWorkbenchPageProps> = ({ onGoToSe
               className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-white/6 hover:bg-white/10 border border-white/10 text-slate-200 text-xs font-medium transition"
             >
               <Cpu className="w-3.5 h-3.5 text-emerald-300" />
-              先配置本地 Whisper 离线引擎
+              配置本地 Whisper 离线引擎
             </button>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-2xl w-full pt-3 text-left">
@@ -1019,34 +1413,294 @@ export const VideoWorkbenchPage: React.FC<VideoWorkbenchPageProps> = ({ onGoToSe
             </div>
           </div>
         </div>
+      ) : viewMode === 'library' ? (
+        /* Scalable Video Library Grid View (supports 100+ videos with search, filters, thumbnails & storage slimming) */
+        <div className="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
+          {/* Storage Health & Batch Slim Strip */}
+          {storageStats && (
+            <div className="shrink-0 rounded-2xl bg-[#141822] border border-white/8 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex flex-wrap items-center gap-3 text-slate-300">
+                <span className="flex items-center gap-1.5 font-semibold text-white">
+                  <HardDrive className="w-4 h-4 text-sky-300" />
+                  本地素材库：{storageStats.totalSources} 个视频/音频
+                </span>
+                <span className="text-slate-500">|</span>
+                <span>
+                  视频文件 <strong className="text-slate-100">{formatFileSize(storageStats.videoBytes)}</strong>
+                </span>
+                <span>
+                  轻音轨缓存 <strong className="text-emerald-300">{formatFileSize(storageStats.audioBytes)}</strong>
+                </span>
+                {storageStats.slimmedCount > 0 && (
+                  <span className="text-emerald-300/90">
+                    已瘦身 {storageStats.slimmedCount} 个
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {storageStats.reclaimableBytes > 0 && (
+                  <button
+                    disabled={busyAction !== null}
+                    onClick={() => void handleBatchSlim()}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-200 font-medium transition disabled:opacity-45"
+                    title="释放所有下载视频的 MP4 画面文件，100% 保留原声音轨、逐句字幕、翻译与悬浮窗复习"
+                  >
+                    <Scissors className="w-3.5 h-3.5" />
+                    一键瘦身为纯音频（可释放 {formatFileSize(storageStats.reclaimableBytes)}）
+                  </button>
+                )}
+                <button
+                  onClick={() => void window.elsApi.media.openStorageDir()}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/6 hover:bg-white/10 border border-white/10 text-slate-300 transition"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" /> 打开存储目录
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Filter / Search / Sort Bar */}
+          <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-1 rounded-xl bg-[#141822] border border-white/8 p-1 text-xs">
+              {(
+                [
+                  ['all', '全部'],
+                  ['douyin', '抖音'],
+                  ['bilibili', 'B站'],
+                  ['youtube', 'YouTube'],
+                  ['local', '本地文件'],
+                ] as Array<[PlatformFilterKey, string]>
+              ).map(([k, label]) => (
+                <button
+                  key={k}
+                  onClick={() => setLibraryPlatform(k)}
+                  className={`px-3 py-1 rounded-lg transition ${
+                    libraryPlatform === k
+                      ? 'bg-indigo-500/25 text-indigo-100 font-medium'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-2 flex-1 max-w-md justify-end">
+              <div className="relative flex-1 min-w-[160px]">
+                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  value={libraryQuery}
+                  onChange={(e) => setLibraryQuery(e.target.value)}
+                  placeholder="按标题或链接搜索视频..."
+                  className="w-full rounded-xl bg-[#141822] border border-white/8 pl-8 pr-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-indigo-400"
+                />
+              </div>
+              <select
+                value={librarySort}
+                onChange={(e) => setLibrarySort(e.target.value as LibrarySortKey)}
+                className="rounded-xl bg-[#141822] border border-white/8 px-2.5 py-1.5 text-xs text-slate-200"
+              >
+                <option value="recent_played" className="bg-slate-900">最近学习</option>
+                <option value="recent_added" className="bg-slate-900">最新导入</option>
+                <option value="most_hard" className="bg-slate-900">难句最多</option>
+                <option value="largest" className="bg-slate-900">占用最大</option>
+              </select>
+            </div>
+          </div>
+
+          {/* Responsive Card Grid */}
+          <div className="flex-1 min-h-0 overflow-y-auto pr-1">
+            {filteredLibrarySources.length === 0 ? (
+              <div className="rounded-2xl bg-[#141822]/60 border border-dashed border-white/10 py-16 text-center text-xs text-slate-500">
+                当前筛选条件下没有找到视频素材
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 pb-4">
+                {filteredLibrarySources.map((src) => {
+                  const pBadge = platformBadge(src.sourcePlatform);
+                  const isCurrent = src.id === selectedSourceId;
+                  const knownPct =
+                    src.sentenceCount > 0 ? Math.round((src.knownCount / src.sentenceCount) * 100) : 0;
+                  const displayBytes = src.videoSlimmed ? src.audioSizeBytes : src.fileSizeBytes || src.audioSizeBytes;
+
+                  return (
+                    <div
+                      key={src.id}
+                      onClick={() => openSourceInStudio(src.id)}
+                      className={`group rounded-2xl border overflow-hidden cursor-pointer flex flex-col transition ${
+                        isCurrent
+                          ? 'bg-indigo-500/12 border-indigo-400/50 shadow-md'
+                          : 'bg-[#141822] border-white/8 hover:border-white/20 hover:bg-[#181d2a]'
+                      }`}
+                    >
+                      {/* Cover Thumbnail */}
+                      <div className="relative h-36 w-full bg-black flex items-center justify-center overflow-hidden">
+                        {src.thumbnailPath ? (
+                          <img
+                            src={`els-media://thumb/${encodeURIComponent(src.id)}`}
+                            alt={src.title}
+                            className="w-full h-full object-contain"
+                          />
+                        ) : (
+                          <div className="flex flex-col items-center gap-1.5 text-slate-500">
+                            {src.mediaType === 'audio' ? (
+                              <Headphones className="w-8 h-8 text-sky-300/80" />
+                            ) : (
+                              <Film className="w-8 h-8 text-indigo-300/80" />
+                            )}
+                            <span className="text-[10px]">
+                              {src.videoSlimmed ? '纯音频精听模式' : '视频素材'}
+                            </span>
+                          </div>
+                        )}
+
+                        {/* Top-Left Platform & Mode Badges */}
+                        <div className="absolute top-2 left-2 flex items-center gap-1">
+                          {pBadge && (
+                            <span className={`text-[10px] px-1.5 py-0.5 rounded-md border backdrop-blur ${pBadge.cls}`}>
+                              {pBadge.label}
+                            </span>
+                          )}
+                          {src.videoSlimmed && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-emerald-500/25 text-emerald-200 border border-emerald-400/35 backdrop-blur">
+                              纯音频
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Bottom-Right Duration */}
+                        {src.durationMs > 0 && (
+                          <span className="absolute bottom-2 right-2 text-[10px] font-mono px-1.5 py-0.5 rounded bg-black/75 text-slate-200">
+                            {formatMsDisplay(src.durationMs)}
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Card Body */}
+                      <div className="p-3.5 flex-1 flex flex-col justify-between gap-2.5">
+                        <div className="space-y-1.5">
+                          <h3 className="text-xs font-semibold text-white line-clamp-2 leading-snug">
+                            {src.title}
+                          </h3>
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+                            <span>{src.sentenceCount > 0 ? `${src.sentenceCount} 句` : '待识别'}</span>
+                            {src.hardCount > 0 && (
+                              <span className="text-amber-300">模糊 {src.hardCount}</span>
+                            )}
+                            {src.knownCount > 0 && (
+                              <span className="text-emerald-300">已懂 {src.knownCount}</span>
+                            )}
+                            {displayBytes > 0 && (
+                              <span className="ml-auto font-mono text-[10px] text-slate-500">
+                                {formatFileSize(displayBytes)}
+                              </span>
+                            )}
+                          </div>
+                          {src.sentenceCount > 0 && (
+                            <div className="h-1 w-full rounded-full bg-white/8 overflow-hidden">
+                              <div
+                                className="h-full bg-gradient-to-r from-indigo-400 to-emerald-400"
+                                style={{ width: `${knownPct}%` }}
+                              />
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Card Footer Actions */}
+                        <div
+                          className="pt-2 border-t border-white/6 flex items-center justify-between gap-1.5 text-[11px]"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            onClick={() => openSourceInStudio(src.id)}
+                            className="px-2.5 py-1 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/35 text-indigo-200 font-medium transition"
+                          >
+                            进入精听
+                          </button>
+                          <div className="flex items-center gap-1">
+                            {src.sentenceCount > 0 && (
+                              <button
+                                onClick={() => void handlePushSourceToFloating(src, 'all')}
+                                title="直接推到悬浮窗磨耳朵"
+                                className="p-1.5 rounded-lg bg-white/5 hover:bg-indigo-500/25 text-slate-300 hover:text-indigo-200 transition"
+                              >
+                                <PictureInPicture2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            {!src.videoSlimmed && src.isManagedFile && src.mediaType === 'video' && (
+                              <button
+                                disabled={busyAction !== null}
+                                onClick={() => void handleSlimSource(src)}
+                                title="瘦身为纯音频（删除 MP4 画面省空间，保留原声与全部字幕笔记）"
+                                className="p-1.5 rounded-lg bg-white/5 hover:bg-emerald-500/25 text-slate-300 hover:text-emerald-200 transition"
+                              >
+                                <Scissors className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            <button
+                              onClick={() => void handleDeleteSource(src)}
+                              title="删除此素材"
+                              className="p-1.5 rounded-lg bg-white/5 hover:bg-rose-500/25 text-slate-400 hover:text-rose-300 transition"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
       ) : (
         /* Main Two-Column Intensive Listening Studio */
         <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-4">
-          {/* LEFT COLUMN: Video Player + Active Sentence Spotlight + Controls */}
+          {/* LEFT COLUMN: Unclipped Video Player + Active Sentence Spotlight + Controls */}
           <div className="lg:col-span-7 flex flex-col gap-3 min-h-0 overflow-y-auto pr-0.5">
-            {/* Media Player Container */}
-            <div className="rounded-2xl bg-black border border-white/10 overflow-hidden relative">
+            {/* Media Player Container (shrink-0 prevents flexbox from EVER cropping the video!) */}
+            <div className="shrink-0 rounded-2xl bg-black border border-white/10 overflow-hidden flex flex-col">
               {selectedSource.mediaType === 'video' ? (
-                <video
-                  ref={mediaRef}
-                  key={selectedSource.id}
-                  src={`els-media://video/${encodeURIComponent(selectedSource.id)}`}
-                  className="w-full max-h-[300px] bg-black object-contain"
-                  controls={false}
-                  playsInline
-                  onClick={togglePlayPause}
-                  onPlay={() => setIsPlaying(true)}
-                  onPause={() => setIsPlaying(false)}
-                  onLoadedMetadata={(e) => {
-                    const dur = Math.round((e.currentTarget.duration || 0) * 1000);
-                    if (dur > 0) setMediaDurationMs(dur);
-                  }}
-                  onTimeUpdate={(e) => {
-                    setCurrentTimeMs(Math.round(e.currentTarget.currentTime * 1000));
-                  }}
-                />
+                <div
+                  className={`w-full bg-black flex items-center justify-center transition-all duration-200 ${
+                    videoOrientation === 'portrait'
+                      ? videoExpanded
+                        ? 'h-[480px]'
+                        : 'h-[350px]'
+                      : videoExpanded
+                        ? 'h-[400px]'
+                        : 'h-[275px]'
+                  }`}
+                >
+                  <video
+                    ref={mediaRef}
+                    key={selectedSource.id}
+                    src={`els-media://video/${encodeURIComponent(selectedSource.id)}`}
+                    className="w-full h-full object-contain cursor-pointer"
+                    controls={false}
+                    playsInline
+                    onClick={togglePlayPause}
+                    onPlay={() => setIsPlaying(true)}
+                    onPause={() => setIsPlaying(false)}
+                    onLoadedMetadata={(e) => {
+                      const v = e.currentTarget;
+                      const dur = Math.round((v.duration || 0) * 1000);
+                      if (dur > 0) setMediaDurationMs(dur);
+                      if (v.videoHeight > v.videoWidth) {
+                        setVideoOrientation('portrait');
+                      } else {
+                        setVideoOrientation('landscape');
+                      }
+                    }}
+                    onTimeUpdate={(e) => {
+                      setCurrentTimeMs(Math.round(e.currentTarget.currentTime * 1000));
+                    }}
+                  />
+                </div>
               ) : (
-                <div className="h-[180px] bg-gradient-to-br from-indigo-950/60 via-[#0d111a] to-sky-950/40 flex flex-col items-center justify-center gap-3 px-6">
+                <div className="h-[170px] bg-gradient-to-br from-indigo-950/60 via-[#0d111a] to-sky-950/40 flex flex-col items-center justify-center gap-2.5 px-6">
                   <video
                     ref={mediaRef}
                     key={selectedSource.id}
@@ -1062,32 +1716,82 @@ export const VideoWorkbenchPage: React.FC<VideoWorkbenchPageProps> = ({ onGoToSe
                       setCurrentTimeMs(Math.round(e.currentTarget.currentTime * 1000));
                     }}
                   />
-                  <div className="w-12 h-12 rounded-2xl bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center">
-                    <Headphones className="w-6 h-6 text-indigo-300" />
+                  <div className="w-11 h-11 rounded-2xl bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center">
+                    <Headphones className="w-5 h-5 text-indigo-300" />
                   </div>
                   <div className="text-sm font-semibold text-white truncate max-w-full">
                     {selectedSource.title}
                   </div>
-                  <div className="text-xs font-mono text-slate-400">
-                    {formatMsDisplay(currentTimeMs)} / {formatMsDisplay(mediaDurationMs)}
+                  <div className="text-[11px] text-emerald-300/90">
+                    {selectedSource.videoSlimmed
+                      ? '纯音频省空间模式（原声与字幕完整保留）'
+                      : '纯音频精听模式'}
                   </div>
                 </div>
               )}
 
-              {/* Subtle Top-Right Status Overlay */}
-              <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5">
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-black/70 text-slate-200 border border-white/10 backdrop-blur">
-                  {formatMsDisplay(currentTimeMs)} / {formatMsDisplay(mediaDurationMs)}
-                </span>
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-indigo-500/75 text-white backdrop-blur">
-                  {playbackRate}x
-                </span>
+              {/* Clean Footer Strip BELOW Video (0% occlusion over video pixels!) */}
+              <div className="px-3 py-1.5 bg-[#0c0f17] border-t border-white/8 flex items-center justify-between gap-2 text-[11px]">
+                <div className="flex items-center gap-2 font-mono text-slate-300">
+                  <span>
+                    {formatMsDisplay(currentTimeMs)} / {formatMsDisplay(mediaDurationMs)}
+                  </span>
+                  <span className="px-1.5 py-0.2 rounded bg-indigo-500/25 text-indigo-200 border border-indigo-400/25">
+                    {playbackRate}x
+                  </span>
+                  {selectedSource.mediaType === 'video' && (
+                    <span className="text-[10px] text-slate-500">
+                      {videoOrientation === 'portrait' ? '竖屏完整显示' : '横屏完整显示'}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {!selectedSource.videoSlimmed &&
+                    selectedSource.isManagedFile &&
+                    selectedSource.mediaType === 'video' && (
+                      <button
+                        disabled={busyAction !== null}
+                        onClick={() => void handleSlimSource(selectedSource)}
+                        title="保留原声音轨与字幕，释放视频画面占用的硬盘空间"
+                        className="px-2 py-0.5 rounded-md bg-white/5 hover:bg-emerald-500/20 text-slate-300 hover:text-emerald-200 flex items-center gap-1 transition"
+                      >
+                        <Scissors className="w-3 h-3" /> 瘦身省空间
+                      </button>
+                    )}
+                  {selectedSource.mediaType === 'video' && (
+                    <>
+                      <button
+                        onClick={() => setVideoExpanded((v) => !v)}
+                        title={videoExpanded ? '恢复标准画面高度' : '放大视频画面'}
+                        className="px-2 py-0.5 rounded-md bg-white/6 hover:bg-white/12 text-slate-200 flex items-center gap-1 transition"
+                      >
+                        {videoExpanded ? (
+                          <>
+                            <Minimize2 className="w-3 h-3" /> 标准
+                          </>
+                        ) : (
+                          <>
+                            <Maximize2 className="w-3 h-3" /> 放大
+                          </>
+                        )}
+                      </button>
+                      <button
+                        onClick={handleToggleFullscreen}
+                        title="全屏观看视频"
+                        className="px-2 py-0.5 rounded-md bg-white/6 hover:bg-white/12 text-slate-200 transition"
+                      >
+                        全屏
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
             </div>
 
             {/* Visual Sentence Timeline Strip */}
             {mediaDurationMs > 0 && (
-              <div className="rounded-xl bg-[#141822] border border-white/8 px-3 py-2 space-y-1.5">
+              <div className="shrink-0 rounded-xl bg-[#141822] border border-white/8 px-3 py-2 space-y-1.5">
                 <div
                   className="relative h-5 w-full rounded-md bg-black/45 overflow-hidden cursor-pointer"
                   onClick={(e) => {
@@ -1768,6 +2472,231 @@ export const VideoWorkbenchPage: React.FC<VideoWorkbenchPageProps> = ({ onGoToSe
                   );
                 })
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Import From URL Modal (YouTube / Bilibili / Douyin / Web) */}
+      {urlImportOpen && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-xl rounded-2xl bg-[#141822] border border-white/12 p-5 space-y-4 text-xs shadow-2xl">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-bold text-white">
+                <Globe className="w-4 h-4 text-sky-300" />
+                粘贴视频链接一键导入精听（YouTube · B站 · 抖音 · 网页视频）
+              </div>
+              <button
+                disabled={busyAction === 'import-url'}
+                onClick={() => setUrlImportOpen(false)}
+                className="p-1 rounded-lg text-slate-400 hover:bg-white/10 hover:text-white disabled:opacity-40"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Downloader Engine Readiness */}
+            <div className="rounded-xl bg-black/30 border border-white/8 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                {downloaderStatus?.ytDlpFound ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+                )}
+                <span className="text-slate-200">
+                  {downloaderStatus?.ytDlpFound
+                    ? `链接解析引擎已就绪（yt-dlp${downloaderStatus.ffmpegFound ? ' + ffmpeg 高清合流' : ''} · 自动跟随系统代理）`
+                    : '尚未安装 yt-dlp 解析引擎，点击右侧一键安装后即可解析各大平台链接'}
+                </span>
+              </div>
+              {(!downloaderStatus?.ytDlpFound || !downloaderStatus?.ffmpegFound) &&
+                downloaderStatus?.brewFound && (
+                  <button
+                    disabled={busyAction !== null}
+                    onClick={() => void handleInstallDownloader()}
+                    className="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-semibold flex items-center gap-1 transition"
+                  >
+                    {busyAction === 'install-downloader' ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Download className="w-3 h-3" />
+                    )}
+                    一键安装 yt-dlp + ffmpeg
+                  </button>
+                )}
+            </div>
+
+            {/* Link / Share Text Input */}
+            <div className="space-y-1.5">
+              <label className="text-[11px] text-slate-400 block">
+                视频链接或 App 分享口令（支持直接粘贴抖音/B站整段分享文案，自动提取链接）
+              </label>
+              <textarea
+                rows={3}
+                autoFocus
+                value={urlInput}
+                onChange={(e) => {
+                  setUrlInput(e.target.value);
+                  setUrlModalError(null);
+                }}
+                placeholder={
+                  '例如：\nhttps://www.youtube.com/watch?v=...\nhttps://www.bilibili.com/video/BV...\n或直接粘贴抖音分享口令：4.82 复制打开抖音... https://v.douyin.com/...'
+                }
+                className="w-full rounded-xl bg-black/40 border border-white/12 px-3 py-2 text-slate-100 focus:outline-none focus:border-sky-400 leading-relaxed"
+              />
+
+              {parsedUrlPreview && (
+                <div className="flex items-center gap-2 text-[11px] text-emerald-300 bg-emerald-500/10 border border-emerald-400/25 rounded-lg px-2.5 py-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span className="font-semibold shrink-0">已识别 {parsedUrlPreview.platformLabel}：</span>
+                  <span className="truncate font-mono text-slate-300">{parsedUrlPreview.url}</span>
+                </div>
+              )}
+            </div>
+
+            {/* Pipeline Toggles */}
+            <div className="space-y-2 rounded-xl bg-white/[0.03] border border-white/8 p-3">
+              <label className="flex items-center gap-2 text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={urlPreferRemoteSub}
+                  onChange={(e) => setUrlPreferRemoteSub(e.target.checked)}
+                  className="accent-sky-500"
+                />
+                <span>优先拉取平台自带英文字幕（YouTube / B站有英文字幕时秒级完成断句）</span>
+              </label>
+              <label className="flex items-center gap-2 text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={urlAutoTranscribe}
+                  onChange={(e) => setUrlAutoTranscribe(e.target.checked)}
+                  className="accent-emerald-500"
+                />
+                <span>无英文字幕时，下载完成后自动用本地 Whisper 离线识别出逐句时间轴</span>
+              </label>
+            </div>
+
+            {/* Collapsible Advanced Options (zero clutter by default) */}
+            <div className="rounded-xl bg-black/20 border border-white/8 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setUrlAdvancedOpen((v) => !v)}
+                className="w-full px-3.5 py-2 flex items-center justify-between text-[11px] text-slate-400 hover:text-slate-200 transition"
+              >
+                <span>高级选项（自定义标题 / 仅下音轨 / 手动指定浏览器 Cookie）</span>
+                <span>{urlAdvancedOpen ? '收起 ▲' : '展开 ▼'}</span>
+              </button>
+
+              {urlAdvancedOpen && (
+                <div className="px-3.5 pb-3 pt-1 space-y-2.5 border-t border-white/6">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <label className="space-y-1">
+                      <span className="text-[11px] text-slate-400">自定义标题（留空自动抓原视频标题）</span>
+                      <input
+                        value={urlCustomTitle}
+                        onChange={(e) => setUrlCustomTitle(e.target.value)}
+                        placeholder="可选，如：雅思口语 Part3 #1"
+                        className="w-full rounded-lg bg-black/40 border border-white/10 px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-sky-400"
+                      />
+                    </label>
+
+                    <label className="space-y-1">
+                      <span className="text-[11px] text-slate-400">
+                        浏览器 Cookie（默认内置引擎免配置，仅强登录视频需选）
+                      </span>
+                      <select
+                        value={urlCookieBrowser}
+                        onChange={(e) => setUrlCookieBrowser(e.target.value as CookieBrowser)}
+                        className="w-full rounded-lg bg-black/40 border border-white/10 px-2.5 py-1.5 text-slate-100"
+                      >
+                        {COOKIE_BROWSER_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value} className="bg-slate-900">
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+
+                  <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={urlAudioOnly}
+                      onChange={(e) => setUrlAudioOnly(e.target.checked)}
+                      className="accent-indigo-500"
+                    />
+                    <span>仅下载纯音轨（省磁盘空间、下载更快，适合长播客/纯听磨耳朵）</span>
+                  </label>
+                </div>
+              )}
+            </div>
+
+            {/* Live progress inside modal while downloading/transcribing */}
+            {busyAction === 'import-url' && taskProgress && !taskProgress.done && (
+              <div className="rounded-xl bg-sky-500/12 border border-sky-400/30 p-3 space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-sky-100">
+                  <span className="flex items-center gap-2">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-300" />
+                    {taskProgress.message}
+                  </span>
+                  {taskProgress.percent >= 0 && (
+                    <span className="font-mono text-sky-300">{taskProgress.percent}%</span>
+                  )}
+                </div>
+                <div className="h-1.5 w-full rounded-full bg-black/40 overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-sky-400 via-indigo-400 to-emerald-400 transition-all duration-200"
+                    style={{ width: `${Math.max(6, taskProgress.percent)}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {urlModalError && (
+              <div className="rounded-xl bg-rose-500/15 border border-rose-500/30 px-3.5 py-2.5 text-rose-200 leading-relaxed">
+                {urlModalError}
+              </div>
+            )}
+
+            <div className="flex items-center justify-between pt-1">
+              <span className="text-[11px] text-slate-500">
+                一次下载解析后永久存本地，后续离线重复精听
+              </span>
+              <div className="flex items-center gap-2">
+                {busyAction === 'import-url' ? (
+                  <button
+                    onClick={() => void handleCancelUrlDownload()}
+                    className="px-3.5 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/35 text-rose-200 font-medium"
+                  >
+                    取消下载
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => setUrlImportOpen(false)}
+                    className="px-3.5 py-1.5 rounded-xl bg-white/8 hover:bg-white/12 text-slate-300"
+                  >
+                    取消
+                  </button>
+                )}
+                <button
+                  disabled={
+                    busyAction !== null ||
+                    !parsedUrlPreview ||
+                    (!downloaderStatus?.ytDlpFound &&
+                      parsedUrlPreview.platform !== 'douyin' &&
+                      parsedUrlPreview.platform !== 'xiaohongshu')
+                  }
+                  onClick={() => void handleImportFromUrl()}
+                  className="px-4 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-45 text-slate-950 font-semibold flex items-center gap-1.5 transition"
+                >
+                  {busyAction === 'import-url' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5" />
+                  )}
+                  开始解析导入
+                </button>
+              </div>
             </div>
           </div>
         </div>

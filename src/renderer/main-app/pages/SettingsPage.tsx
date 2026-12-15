@@ -7,6 +7,7 @@ import {
   Download,
   DownloadCloud,
   Film,
+  Globe,
   HardDrive,
   Keyboard,
   Loader2,
@@ -28,6 +29,9 @@ import {
 } from '@shared/models/settings';
 import {
   WHISPER_MODELS,
+  type CookieBrowser,
+  type DownloaderRuntimeStatus,
+  type MediaStorageStats,
   type MediaTaskProgress,
   type WhisperModelId,
   type WhisperRuntimeStatus,
@@ -46,6 +50,8 @@ export const SettingsPage: React.FC = () => {
   const [cacheStats, setCacheStats] = useState<AudioCacheStats | null>(null);
   const [kokoroStatus, setKokoroStatus] = useState<KokoroModelStatus | null>(null);
   const [whisperStatus, setWhisperStatus] = useState<WhisperRuntimeStatus | null>(null);
+  const [downloaderStatus, setDownloaderStatus] = useState<DownloaderRuntimeStatus | null>(null);
+  const [mediaStorageStats, setMediaStorageStats] = useState<MediaStorageStats | null>(null);
   const [chunkScripts, setChunkScripts] = useState<PlaybackScript[]>([]);
   const [mediaProgress, setMediaProgress] = useState<MediaTaskProgress | null>(null);
   const [mediaBusy, setMediaBusy] = useState<string | null>(null);
@@ -59,11 +65,17 @@ export const SettingsPage: React.FC = () => {
     void window.elsApi.audioHost.getCacheStats().then(setCacheStats);
     void window.elsApi.audioHost.getKokoroStatus().then(setKokoroStatus);
     void window.elsApi.media.getWhisperStatus().then(setWhisperStatus);
+    void window.elsApi.media.getDownloaderStatus().then(setDownloaderStatus);
+    void window.elsApi.media.getStorageStats().then(setMediaStorageStats);
     void window.elsApi.scripts
       .list()
       .then((list) => setChunkScripts(list.filter((s) => s.itemType === 'chunk')));
     const unsubMedia = window.elsApi.media.onTaskProgress((p) => {
-      if (p.taskType === 'download_model' || p.taskType === 'install_whisper') {
+      if (
+        p.taskType === 'download_model' ||
+        p.taskType === 'install_whisper' ||
+        p.taskType === 'install_ytdlp'
+      ) {
         setMediaProgress(p);
       }
     });
@@ -73,6 +85,25 @@ export const SettingsPage: React.FC = () => {
       unsubKokoro();
     };
   }, []);
+
+  const handleInstallDownloader = async (): Promise<void> => {
+    setMediaBusy('install-downloader');
+    try {
+      const next = await window.elsApi.media.installDownloaderViaBrew();
+      setDownloaderStatus(next);
+    } catch (err) {
+      setMediaProgress({
+        taskType: 'install_ytdlp',
+        stage: 'error',
+        percent: 0,
+        message: (err as Error).message,
+        done: true,
+        error: (err as Error).message,
+      });
+    } finally {
+      setMediaBusy(null);
+    }
+  };
 
   const handleInstallWhisper = async (): Promise<void> => {
     setMediaBusy('install-whisper');
@@ -897,6 +928,162 @@ export const SettingsPage: React.FC = () => {
                 ))}
               </select>
             </label>
+          </div>
+        </div>
+
+        {/* Online Video Link Downloader (yt-dlp + ffmpeg) */}
+        <div className="rounded-xl bg-black/25 border border-white/8 p-4 space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-semibold text-slate-100">
+              <Globe className="w-4 h-4 text-sky-300" />
+              在线链接解析（YouTube · B站 · 抖音 · 网页视频）
+              {downloaderStatus?.ytDlpFound ? (
+                <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/18 text-emerald-300 border border-emerald-400/30 flex items-center gap-1">
+                  <CheckCircle2 className="w-3 h-3" /> yt-dlp{downloaderStatus.ffmpegFound ? ' + ffmpeg' : ''} 已就绪
+                </span>
+              ) : (
+                <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/18 text-amber-300 border border-amber-400/30 flex items-center gap-1">
+                  <AlertCircle className="w-3 h-3" /> 未安装
+                </span>
+              )}
+            </div>
+
+            {(!downloaderStatus?.ytDlpFound || !downloaderStatus?.ffmpegFound) &&
+              downloaderStatus?.brewFound && (
+                <button
+                  disabled={mediaBusy !== null}
+                  onClick={() => void handleInstallDownloader()}
+                  className="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-semibold flex items-center gap-1 transition"
+                >
+                  {mediaBusy === 'install-downloader' ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Download className="w-3 h-3" />
+                  )}
+                  一键安装 yt-dlp + ffmpeg
+                </button>
+              )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+            <label className="space-y-1">
+              <span className="text-[11px] text-slate-400">默认浏览器 Cookie（抖音/需登录站常用）</span>
+              <select
+                value={settings.media.downloader.cookieBrowser}
+                onChange={(e) =>
+                  void updateSettings({
+                    media: {
+                      ...settings.media,
+                      downloader: {
+                        ...settings.media.downloader,
+                        cookieBrowser: e.target.value as CookieBrowser,
+                      },
+                    },
+                  })
+                }
+                className="w-full rounded-lg bg-black/40 border border-white/10 px-2.5 py-1.5 text-slate-100"
+              >
+                <option value="none" className="bg-slate-900">不使用（默认直连）</option>
+                <option value="chrome" className="bg-slate-900">Chrome</option>
+                <option value="edge" className="bg-slate-900">Edge</option>
+                <option value="arc" className="bg-slate-900">Arc</option>
+                <option value="brave" className="bg-slate-900">Brave</option>
+                <option value="firefox" className="bg-slate-900">Firefox</option>
+                <option value="safari" className="bg-slate-900">Safari</option>
+              </select>
+            </label>
+
+            <label className="space-y-1">
+              <span className="text-[11px] text-slate-400">最高画质（越低下载越快）</span>
+              <select
+                value={settings.media.downloader.maxVideoHeight}
+                onChange={(e) =>
+                  void updateSettings({
+                    media: {
+                      ...settings.media,
+                      downloader: {
+                        ...settings.media.downloader,
+                        maxVideoHeight: Number(e.target.value),
+                      },
+                    },
+                  })
+                }
+                className="w-full rounded-lg bg-black/40 border border-white/10 px-2.5 py-1.5 text-slate-100"
+              >
+                <option value={480} className="bg-slate-900">480p（极速省空间）</option>
+                <option value={720} className="bg-slate-900">720p（推荐 · 清晰流畅）</option>
+                <option value={1080} className="bg-slate-900">1080p（高清）</option>
+              </select>
+            </label>
+
+            <label className="space-y-1">
+              <span className="text-[11px] text-slate-400">yt-dlp 路径（留空自动探测）</span>
+              <input
+                value={settings.media.downloader.customYtDlpPath}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  void updateSettings({
+                    media: {
+                      ...settings.media,
+                      downloader: { ...settings.media.downloader, customYtDlpPath: val },
+                    },
+                  }).then(() => window.elsApi.media.getDownloaderStatus().then(setDownloaderStatus));
+                }}
+                placeholder={downloaderStatus?.ytDlpPath || '/opt/homebrew/bin/yt-dlp'}
+                className="w-full rounded-lg bg-black/40 border border-white/10 px-2.5 py-1.5 text-slate-100 font-mono text-[11px] focus:outline-none focus:border-sky-400"
+              />
+            </label>
+          </div>
+
+          {/* Media Library Storage Location & Disk Usage */}
+          <div className="pt-3 border-t border-white/8 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <div className="font-semibold text-slate-100">视频素材库存储目录与空间管理</div>
+                <div className="text-[11px] text-slate-400">
+                  {mediaStorageStats
+                    ? `共 ${mediaStorageStats.totalSources} 个素材 · 视频文件 ${formatBytes(mediaStorageStats.videoBytes)} · 轻音轨 ${formatBytes(mediaStorageStats.audioBytes)} · 位置：${mediaStorageStats.storageDir}`
+                    : '正在统计媒体库占用...'}
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  onClick={async () => {
+                    const picked = await window.elsApi.media.pickStorageDir();
+                    if (!picked) return;
+                    await updateSettings({
+                      media: { ...settings.media, customStorageDir: picked },
+                    });
+                    setMediaStorageStats(await window.elsApi.media.getStorageStats());
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-white/8 hover:bg-white/14 border border-white/10 text-slate-200 transition"
+                >
+                  更改存储目录
+                </button>
+                {settings.media.customStorageDir && (
+                  <button
+                    onClick={async () => {
+                      await updateSettings({
+                        media: { ...settings.media, customStorageDir: '' },
+                      });
+                      setMediaStorageStats(await window.elsApi.media.getStorageStats());
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-slate-400 transition"
+                  >
+                    恢复默认
+                  </button>
+                )}
+                <button
+                  onClick={() => void window.elsApi.media.openStorageDir()}
+                  className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 transition"
+                >
+                  打开目录
+                </button>
+              </div>
+            </div>
+            <p className="text-[10.5px] text-slate-500">
+              提示：导入 100+ 视频时，可在「视频精听 → 素材库」一键将已学视频瘦身为纯音频（省 95% 空间，原声音轨、字幕和悬浮窗磨耳朵 100% 保留），或直接把存储目录指到外接硬盘/大容量目录。
+            </p>
           </div>
         </div>
       </section>
