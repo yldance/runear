@@ -193,6 +193,10 @@ export class WindowManager {
     this.floating.setPopoverExpanded(expanded);
   }
 
+  setFloatingCardSize(width: number | null, height: number | null): void {
+    this.floating.setCardContentSize(width, height);
+  }
+
   setFloatingAllWorkspaces(visible: boolean): void {
     this.floating.setVisibleOnAllWorkspaces(visible);
   }

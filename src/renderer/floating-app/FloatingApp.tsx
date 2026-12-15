@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { PlaybackSnapshot } from '@shared/models/session';
 import type { PlaybackScript } from '@shared/models/playback-script';
 import type { FloatingMode } from '@shared/models/settings';
@@ -14,6 +14,14 @@ export const FloatingApp: React.FC = () => {
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [scripts, setScripts] = useState<PlaybackScript[]>([]);
   const [hovered, setHovered] = useState(false);
+  const lastCardSizeRef = useRef<string>('nullxnull');
+
+  const handleDesiredCardSize = useCallback((width: number | null, height: number | null) => {
+    const key = `${width ?? 'null'}x${height ?? 'null'}`;
+    if (lastCardSizeRef.current === key) return;
+    lastCardSizeRef.current = key;
+    void window.elsApi.window.setFloatingCardSize(width, height);
+  }, []);
 
   useEffect(() => {
     const unmountAudio = mountAudioPlayerHost();
@@ -39,6 +47,9 @@ export const FloatingApp: React.FC = () => {
     const next: FloatingMode = mode === 'card' ? 'pill' : 'card';
     setPopoverOpen(false);
     setMode(next);
+    if (next === 'pill') {
+      lastCardSizeRef.current = 'nullxnull';
+    }
     await window.elsApi.window.setFloatingMode(next);
   };
 
@@ -82,16 +93,19 @@ export const FloatingApp: React.FC = () => {
             popoverOpen={popoverOpen}
             onToggleMode={handleToggleMode}
             onTogglePopover={handleTogglePopover}
+            onDesiredCardSize={handleDesiredCardSize}
           />
         )}
 
         {popoverOpen && snapshot && (
-          <MiniSettingsPopover
-            snapshot={snapshot}
-            scripts={scripts}
-            opacity={opacity}
-            onOpacityChange={handleOpacityChange}
-          />
+          <div className="shrink-0">
+            <MiniSettingsPopover
+              snapshot={snapshot}
+              scripts={scripts}
+              opacity={opacity}
+              onOpacityChange={handleOpacityChange}
+            />
+          </div>
         )}
       </div>
     </div>

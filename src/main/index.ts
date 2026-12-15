@@ -433,6 +433,12 @@ async function bootstrap(): Promise<void> {
   ipcMain.handle(IPC_CHANNELS.WINDOW_SET_FLOATING_POPOVER, (_e, expanded: boolean) => {
     windowManager!.setFloatingPopover(expanded);
   });
+  ipcMain.handle(
+    IPC_CHANNELS.WINDOW_SET_FLOATING_CARD_SIZE,
+    (_e, width: number | null, height: number | null) => {
+      windowManager!.setFloatingCardSize(width, height);
+    },
+  );
   ipcMain.handle(IPC_CHANNELS.WINDOW_SHOW_MAIN, () => {
     windowManager!.showMainWindow();
   });

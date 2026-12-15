@@ -101,6 +101,7 @@ export const IPC_CHANNELS = {
   WINDOW_SET_FLOATING_MODE: 'window:set-floating-mode',
   WINDOW_SET_FLOATING_OPACITY: 'window:set-floating-opacity',
   WINDOW_SET_FLOATING_POPOVER: 'window:set-floating-popover',
+  WINDOW_SET_FLOATING_CARD_SIZE: 'window:set-floating-card-size',
   WINDOW_SHOW_MAIN: 'window:show-main',
   WINDOW_QUIT_APP: 'window:quit-app',
 
@@ -262,6 +263,7 @@ export interface ElsApi {
     setFloatingMode: (mode: FloatingMode) => Promise<void>;
     setFloatingOpacity: (opacity: number) => Promise<void>;
     setFloatingPopover: (expanded: boolean) => Promise<void>;
+    setFloatingCardSize: (width: number | null, height: number | null) => Promise<void>;
     showMain: () => Promise<void>;
     quitApp: () => Promise<void>;
   };

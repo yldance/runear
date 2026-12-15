@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useLayoutEffect, useRef } from 'react';
 import {
   AlertCircle,
   Check,
@@ -24,6 +24,7 @@ interface CompactCardProps {
   popoverOpen: boolean;
   onToggleMode: () => void;
   onTogglePopover: () => void;
+  onDesiredCardSize?: (width: number | null, height: number | null) => void;
 }
 
 function sourceBadge(
@@ -61,22 +62,68 @@ export const CompactCard: React.FC<CompactCardProps> = ({
   popoverOpen,
   onToggleMode,
   onTogglePopover,
+  onDesiredCardSize,
 }) => {
   const isPlaying = snapshot?.status === 'playing' || snapshot?.status === 'loading';
   const item = snapshot?.currentItem ?? null;
   const word = item && isWordStudyItem(item) ? item.payload : null;
   const chunk = item && isChunkStudyItem(item) ? item.payload : null;
   const badge = sourceBadge(snapshot?.audioSource ?? null, snapshot?.activeHostName);
+  const chunkTextRef = useRef<HTMLDivElement | null>(null);
 
   const progressPct =
     snapshot && snapshot.queueLength > 0
       ? Math.round(((snapshot.currentIndex + 1) / snapshot.queueLength) * 100)
       : 0;
 
+  // Dynamically grow/shrink floating card height for full display of long video sentences
+  useLayoutEffect(() => {
+    if (!onDesiredCardSize) return;
+    if (!chunk) {
+      onDesiredCardSize(null, null);
+      return;
+    }
+
+    const CHUNK_CARD_WIDTH = 456;
+    const CHROME_HEIGHT_PX = 142;
+
+    const measure = (): void => {
+      const el = chunkTextRef.current;
+      if (!el) {
+        onDesiredCardSize(CHUNK_CARD_WIDTH, 224);
+        return;
+      }
+      const contentHeight = Math.ceil(el.scrollHeight);
+      const targetHeight = Math.max(212, Math.min(368, contentHeight + CHROME_HEIGHT_PX));
+      onDesiredCardSize(CHUNK_CARD_WIDTH, targetHeight);
+    };
+
+    measure();
+    const rafId = window.requestAnimationFrame(measure);
+    const el = chunkTextRef.current;
+    let observer: ResizeObserver | null = null;
+    if (el && typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => measure());
+      observer.observe(el);
+    }
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      observer?.disconnect();
+    };
+  }, [
+    chunk,
+    chunk?.transcript,
+    chunk?.translationZh,
+    chunk?.linkingNotes?.length,
+    isBlurred,
+    snapshot?.activeStepKind,
+    onDesiredCardSize,
+  ]);
+
   return (
-    <div className="flex flex-col h-[186px] w-full">
+    <div className="flex flex-col flex-1 min-h-0 w-full">
       {/* Top Bar (draggable) */}
-      <div className="flex items-center justify-between px-3 pt-2 pb-1.5 border-b border-white/6 app-drag">
+      <div className="shrink-0 flex items-center justify-between px-3 pt-2 pb-1.5 border-b border-white/6 app-drag">
         <div className="flex items-center gap-1.5 min-w-0">
           {snapshot?.status === 'playing' && snapshot.audioSource !== 'silence' ? (
             <div className="flex items-end gap-[2px] h-2.5 shrink-0" aria-hidden="true">
@@ -103,6 +150,11 @@ export const CompactCard: React.FC<CompactCardProps> = ({
           {badge && (
             <span className={`text-[10px] px-1.5 py-0.2 rounded border shrink-0 ${badge.cls}`}>
               {badge.label}
+            </span>
+          )}
+          {chunk && snapshot?.activeStepLabel && (
+            <span className="shrink-0 text-[10px] font-medium px-1.5 py-0.2 rounded bg-cyan-500/20 text-cyan-200 border border-cyan-400/25">
+              {snapshot.activeStepLabel}
             </span>
           )}
         </div>
@@ -232,48 +284,44 @@ export const CompactCard: React.FC<CompactCardProps> = ({
           </>
         ) : chunk ? (
           <>
-            <div className="min-h-0">
-              <div className="flex items-start justify-between gap-2">
+            <div className="flex-1 min-h-0 overflow-y-auto pr-1">
+              <div ref={chunkTextRef} className="space-y-1.5">
                 <p
-                  className={`text-[13px] font-semibold text-white leading-snug line-clamp-2 transition-all duration-200 ${
+                  className={`text-[13.5px] font-semibold text-white leading-[1.45] break-words whitespace-pre-wrap transition-all duration-200 ${
                     isBlurred ? 'blur-[7px] opacity-60 select-none' : ''
                   }`}
                 >
                   {chunk.transcript}
                 </p>
 
-                {snapshot?.activeStepLabel && (
-                  <span className="shrink-0 text-[10px] font-medium px-1.5 py-0.5 rounded-md bg-cyan-500/20 text-cyan-200 border border-cyan-400/25">
-                    {snapshot.activeStepLabel}
-                  </span>
+                {chunk.translationZh && (
+                  <p
+                    className={`text-[11.5px] text-slate-300/90 leading-relaxed break-words transition-all duration-200 ${
+                      isBlurred ? 'blur-[6px] opacity-55 select-none' : ''
+                    }`}
+                  >
+                    {snapshot?.activeStepKind === 'pause'
+                      ? '留白跟读 / 复述整句…'
+                      : chunk.translationZh}
+                  </p>
+                )}
+
+                {!isBlurred && chunk.linkingNotes.length > 0 && (
+                  <div className="text-[10.5px] text-sky-300/90 leading-snug break-words">
+                    连读：{chunk.linkingNotes.slice(0, 3).join(' · ')}
+                  </div>
+                )}
+
+                {isBlurred && (
+                  <div className="text-[10px] text-violet-300/80">
+                    盲听遮罩中 · 鼠标悬停或按 ⌥B 偷看原句
+                  </div>
                 )}
               </div>
-
-              {chunk.translationZh && (
-                <p
-                  className={`mt-1 text-[11px] text-slate-300/90 leading-snug line-clamp-1 transition-all duration-200 ${
-                    isBlurred ? 'blur-[6px] opacity-55 select-none' : ''
-                  }`}
-                >
-                  {snapshot?.activeStepKind === 'pause' ? '留白跟读 / 复述整句…' : chunk.translationZh}
-                </p>
-              )}
-
-              {!isBlurred && chunk.linkingNotes.length > 0 && (
-                <div className="text-[10px] text-sky-300/85 mt-0.5 truncate">
-                  连读：{chunk.linkingNotes[0]}
-                </div>
-              )}
-
-              {isBlurred && (
-                <div className="text-[10px] text-violet-300/80 mt-0.5">
-                  盲听遮罩中 · 鼠标悬停或按 ⌥B 偷看原句
-                </div>
-              )}
             </div>
 
             {snapshot && snapshot.activeSteps.length > 0 && (
-              <div className="flex items-center gap-1 overflow-hidden pt-1">
+              <div className="shrink-0 flex items-center gap-1 overflow-hidden pt-1.5">
                 {snapshot.activeSteps.map((st) => (
                   <span
                     key={st.stepId}
@@ -328,7 +376,7 @@ export const CompactCard: React.FC<CompactCardProps> = ({
       </div>
 
       {/* Bottom Transport + Mastery Bar */}
-      <div className="px-3 pb-2 pt-1 flex items-center justify-between border-t border-white/6 bg-black/15">
+      <div className="shrink-0 px-3 pb-2 pt-1 flex items-center justify-between border-t border-white/6 bg-black/15">
         <div className="flex items-center gap-1">
           <button
             onClick={() => void window.elsApi.playback.prev()}
@@ -415,7 +463,7 @@ export const CompactCard: React.FC<CompactCardProps> = ({
       </div>
 
       {/* Bottom Progress Bar */}
-      <div className="h-[2.5px] w-full bg-white/5">
+      <div className="shrink-0 h-[2.5px] w-full bg-white/5">
         <div
           className="h-full bg-gradient-to-r from-indigo-500 via-sky-400 to-emerald-400 transition-all duration-300"
           style={{ width: `${progressPct}%` }}

@@ -108,6 +108,8 @@ const api: ElsApi = {
       ipcRenderer.invoke(IPC_CHANNELS.WINDOW_SET_FLOATING_OPACITY, opacity),
     setFloatingPopover: (expanded) =>
       ipcRenderer.invoke(IPC_CHANNELS.WINDOW_SET_FLOATING_POPOVER, expanded),
+    setFloatingCardSize: (width, height) =>
+      ipcRenderer.invoke(IPC_CHANNELS.WINDOW_SET_FLOATING_CARD_SIZE, width, height),
     showMain: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_SHOW_MAIN),
     quitApp: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_QUIT_APP),
   },

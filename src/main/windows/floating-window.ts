@@ -2,14 +2,22 @@ import path from 'path';
 import { BrowserWindow, screen } from 'electron';
 import type { FloatingMode, FloatingWindowSettings } from '@shared/models/settings';
 
+const CARD_POPOVER_EXTRA_HEIGHT = 260;
+const CARD_DEFAULT_WIDTH = 392;
+const CARD_DEFAULT_HEIGHT = 196;
+const CARD_MIN_WIDTH = 392;
+const CARD_MAX_WIDTH = 480;
+const CARD_MIN_HEIGHT = 196;
+const CARD_MAX_HEIGHT = 380;
+
 const FLOATING_SIZES: Record<FloatingMode, { base: [number, number]; popover: [number, number] }> = {
   pill: {
     base: [364, 54],
     popover: [364, 344],
   },
   card: {
-    base: [392, 196],
-    popover: [392, 456],
+    base: [CARD_DEFAULT_WIDTH, CARD_DEFAULT_HEIGHT],
+    popover: [CARD_DEFAULT_WIDTH, CARD_DEFAULT_HEIGHT + CARD_POPOVER_EXTRA_HEIGHT],
   },
 };
 
@@ -44,6 +52,8 @@ export class FloatingOverlayController {
   private opacity: number;
   private visibleOnAllWorkspaces: boolean;
   private popoverExpanded = false;
+  private cardWidthOverride: number | null = null;
+  private cardHeightOverride: number | null = null;
   private moveDebounce: NodeJS.Timeout | null = null;
   private isQuitting = false;
 
@@ -198,6 +208,24 @@ export class FloatingOverlayController {
     this.applySize();
   }
 
+  setCardContentSize(width: number | null, height: number | null): void {
+    const nextWidth =
+      width === null ? null : Math.max(CARD_MIN_WIDTH, Math.min(CARD_MAX_WIDTH, Math.round(width)));
+    const nextHeight =
+      height === null
+        ? null
+        : Math.max(CARD_MIN_HEIGHT, Math.min(CARD_MAX_HEIGHT, Math.round(height)));
+
+    if (this.cardWidthOverride === nextWidth && this.cardHeightOverride === nextHeight) {
+      return;
+    }
+    this.cardWidthOverride = nextWidth;
+    this.cardHeightOverride = nextHeight;
+    if (this.mode === 'card') {
+      this.applySize();
+    }
+  }
+
   setOpacity(opacity: number): void {
     this.opacity = this.clampOpacity(opacity);
     const win = this.getWindow();
@@ -220,6 +248,11 @@ export class FloatingOverlayController {
   }
 
   private getTargetSize(): [number, number] {
+    if (this.mode === 'card') {
+      const width = this.cardWidthOverride ?? CARD_DEFAULT_WIDTH;
+      const baseHeight = this.cardHeightOverride ?? CARD_DEFAULT_HEIGHT;
+      return this.popoverExpanded ? [width, baseHeight + CARD_POPOVER_EXTRA_HEIGHT] : [width, baseHeight];
+    }
     return this.popoverExpanded ? FLOATING_SIZES[this.mode].popover : FLOATING_SIZES[this.mode].base;
   }
 
@@ -227,8 +260,16 @@ export class FloatingOverlayController {
     const win = this.getWindow();
     if (!win) return;
     const [width, height] = this.getTargetSize();
-    const [curX, curY] = win.getPosition();
-    const clamped = clampToWorkArea(curX, curY, width, height);
+    const cur = win.getBounds();
+    const clamped = clampToWorkArea(cur.x, cur.y, width, height);
+    if (
+      cur.x === clamped.x &&
+      cur.y === clamped.y &&
+      cur.width === width &&
+      cur.height === height
+    ) {
+      return;
+    }
     win.setBounds({ x: clamped.x, y: clamped.y, width, height }, true);
   }
 
