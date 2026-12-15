@@ -327,4 +327,52 @@ export class AudioExtractor {
 
     throw new Error('未检测到 ffmpeg，无法为 Whisper 生成 16kHz WAV 音频');
   }
+
+  /**
+   * Generates a compact JPEG cover thumbnail (~15KB) for the video library card grid.
+   */
+  async extractThumbnail(inputPath: string, outputJpgPath: string): Promise<string | null> {
+    if (detectMediaType(inputPath) !== 'video') return null;
+    fs.mkdirSync(path.dirname(outputJpgPath), { recursive: true });
+
+    const ffmpeg = findFfmpegPath();
+    if (!ffmpeg) return null;
+
+    const trySeek = async (seekSec: string): Promise<boolean> => {
+      const tmpOut = `${outputJpgPath}.tmp.jpg`;
+      try {
+        await execFileAsync(
+          ffmpeg,
+          [
+            '-y',
+            '-ss',
+            seekSec,
+            '-i',
+            inputPath,
+            '-frames:v',
+            '1',
+            '-vf',
+            "scale='min(480,iw)':-2",
+            '-q:v',
+            '4',
+            tmpOut,
+          ],
+          { timeout: 15_000 },
+        );
+        if (fs.existsSync(tmpOut) && fs.statSync(tmpOut).size > 500) {
+          fs.renameSync(tmpOut, outputJpgPath);
+          return true;
+        }
+        fs.rmSync(tmpOut, { force: true });
+        return false;
+      } catch {
+        fs.rmSync(tmpOut, { force: true });
+        return false;
+      }
+    };
+
+    if (await trySeek('00:00:01')) return outputJpgPath;
+    if (await trySeek('00:00:00')) return outputJpgPath;
+    return null;
+  }
 }

@@ -1,5 +1,17 @@
 export type MediaType = 'video' | 'audio';
 
+export type MediaSourcePlatform =
+  | 'local'
+  | 'youtube'
+  | 'bilibili'
+  | 'douyin'
+  | 'tiktok'
+  | 'twitter'
+  | 'xiaohongshu'
+  | 'web';
+
+export type CookieBrowser = 'none' | 'chrome' | 'edge' | 'safari' | 'firefox' | 'brave' | 'arc';
+
 export type TranscriptStatus = 'none' | 'extracting' | 'transcribing' | 'ready' | 'failed';
 
 export type TranscriptEngine = 'srt' | 'whisper-local' | 'gemini';
@@ -75,8 +87,16 @@ export interface MediaSource {
   filePath: string;
   audioPath?: string;
   subtitlePath?: string;
+  thumbnailPath?: string;
+  sourceUrl?: string;
+  sourcePlatform?: MediaSourcePlatform;
   mediaType: MediaType;
   durationMs: number;
+  fileSizeBytes: number;
+  audioSizeBytes: number;
+  isManagedFile: boolean;
+  videoSlimmed: boolean;
+  lastPlayedAt: number | null;
   collectionId: string;
   transcriptStatus: TranscriptStatus;
   transcriptError?: string;
@@ -87,6 +107,18 @@ export interface MediaSource {
   starredCount: number;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface MediaStorageStats {
+  storageDir: string;
+  totalSources: number;
+  videoFileCount: number;
+  slimmedCount: number;
+  videoBytes: number;
+  audioBytes: number;
+  thumbBytes: number;
+  totalManagedBytes: number;
+  reclaimableBytes: number;
 }
 
 export interface WhisperRuntimeStatus {
@@ -101,9 +133,24 @@ export interface WhisperRuntimeStatus {
   activeModel: WhisperModelId;
 }
 
+export interface DownloaderRuntimeStatus {
+  ytDlpFound: boolean;
+  ytDlpPath: string | null;
+  ffmpegFound: boolean;
+  ffmpegPath: string | null;
+  brewFound: boolean;
+}
+
 export interface MediaTaskProgress {
   mediaSourceId?: string;
-  taskType: 'import' | 'transcribe' | 'ai_enhance' | 'download_model' | 'install_whisper';
+  taskType:
+    | 'import'
+    | 'import_url'
+    | 'transcribe'
+    | 'ai_enhance'
+    | 'download_model'
+    | 'install_whisper'
+    | 'install_ytdlp';
   stage: string;
   percent: number; // 0..100, or -1 for indeterminate
   message: string;
@@ -115,6 +162,25 @@ export interface ImportMediaRequest {
   filePath: string;
   title?: string;
   subtitlePath?: string;
+  sourceUrl?: string;
+  sourcePlatform?: MediaSourcePlatform;
+}
+
+export interface ImportMediaFromUrlRequest {
+  rawInput: string;
+  title?: string;
+  cookieBrowser?: CookieBrowser;
+  autoTranscribe?: boolean;
+  preferRemoteSubtitles?: boolean;
+  audioOnly?: boolean;
+  forceRedownload?: boolean;
+}
+
+export interface ImportMediaFromUrlResult {
+  source: MediaSource;
+  reusedExisting: boolean;
+  subtitleSource: 'remote' | 'whisper-local' | 'none';
+  sentenceCount: number;
 }
 
 export interface ImportSubtitleRequest {

@@ -61,6 +61,10 @@ export class SettingsRepository {
           ...DEFAULT_APP_SETTINGS.media.gemini,
           ...(saved.media?.gemini ?? {}),
         },
+        downloader: {
+          ...DEFAULT_APP_SETTINGS.media.downloader,
+          ...(saved.media?.downloader ?? {}),
+        },
       };
       return {
         ...DEFAULT_APP_SETTINGS,
@@ -100,6 +104,10 @@ export class SettingsRepository {
         gemini: {
           ...current.media.gemini,
           ...(patch.media?.gemini ?? {}),
+        },
+        downloader: {
+          ...current.media.downloader,
+          ...(patch.media?.downloader ?? {}),
         },
       },
     };

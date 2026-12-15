@@ -1,6 +1,12 @@
 import crypto from 'crypto';
 import type { ChunkItemPayload, ChunkStudyItem, MasteryStatus } from '@shared/models/study-item';
-import type { MediaSource, MediaType, TranscriptEngine, TranscriptStatus } from '@shared/models/media';
+import type {
+  MediaSource,
+  MediaSourcePlatform,
+  MediaType,
+  TranscriptEngine,
+  TranscriptStatus,
+} from '@shared/models/media';
 import type { SessionFilter } from '@shared/models/session';
 import { endOfLocalDayMs } from '@shared/engine/srs-scheduler';
 import type { LocalDatabase } from '../database';
@@ -11,8 +17,15 @@ interface MediaSourceRow {
   file_path: string;
   audio_path: string | null;
   subtitle_path: string | null;
+  thumbnail_path: string | null;
+  source_url: string | null;
+  source_platform: MediaSourcePlatform | null;
   media_type: MediaType;
   duration_ms: number;
+  file_size_bytes: number;
+  audio_size_bytes: number;
+  video_slimmed: number;
+  last_played_at: number | null;
   collection_id: string | null;
   transcript_status: TranscriptStatus;
   transcript_error: string | null;
@@ -49,8 +62,16 @@ function rowToMediaSource(row: MediaSourceRow): MediaSource {
     filePath: row.file_path,
     audioPath: row.audio_path || undefined,
     subtitlePath: row.subtitle_path || undefined,
+    thumbnailPath: row.thumbnail_path || undefined,
+    sourceUrl: row.source_url || undefined,
+    sourcePlatform: row.source_platform || 'local',
     mediaType: row.media_type || 'video',
     durationMs: Number(row.duration_ms ?? 0),
+    fileSizeBytes: Number(row.file_size_bytes ?? 0),
+    audioSizeBytes: Number(row.audio_size_bytes ?? 0),
+    isManagedFile: false,
+    videoSlimmed: Boolean(row.video_slimmed),
+    lastPlayedAt: row.last_played_at ?? null,
     collectionId: row.collection_id || '',
     transcriptStatus: row.transcript_status || 'none',
     transcriptError: row.transcript_error || undefined,
@@ -132,14 +153,29 @@ export class MediaRepository {
     return row ? rowToMediaSource(row) : null;
   }
 
+  findSourceByUrl(sourceUrl: string): MediaSource | null {
+    const clean = sourceUrl.trim();
+    if (!clean) return null;
+    const row = this.db.get<{ id: string }>(
+      'SELECT id FROM media_sources WHERE source_url = ? ORDER BY created_at DESC LIMIT 1',
+      [clean],
+    );
+    return row ? this.getSource(row.id) : null;
+  }
+
   createSource(input: {
     id?: string;
     title: string;
     filePath: string;
     audioPath?: string;
     subtitlePath?: string;
+    thumbnailPath?: string;
+    sourceUrl?: string;
+    sourcePlatform?: MediaSourcePlatform;
     mediaType: MediaType;
     durationMs: number;
+    fileSizeBytes?: number;
+    audioSizeBytes?: number;
   }): MediaSource {
     const id = input.id || `media-${crypto.randomUUID().slice(0, 10)}`;
     const collectionId = `mpack-${id}`;
@@ -155,16 +191,22 @@ export class MediaRepository {
 
       this.db.run(
         `INSERT INTO media_sources
-          (id, title, file_path, audio_path, subtitle_path, media_type, duration_ms, collection_id, transcript_status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'none', ?, ?)`,
+          (id, title, file_path, audio_path, subtitle_path, thumbnail_path, source_url, source_platform, media_type, duration_ms, file_size_bytes, audio_size_bytes, video_slimmed, last_played_at, collection_id, transcript_status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'none', ?, ?)`,
         [
           id,
           cleanTitle,
           input.filePath,
           input.audioPath ?? null,
           input.subtitlePath ?? null,
+          input.thumbnailPath ?? null,
+          input.sourceUrl ?? null,
+          input.sourcePlatform ?? 'local',
           input.mediaType,
           Math.max(0, Math.round(input.durationMs || 0)),
+          Math.max(0, Math.round(input.fileSizeBytes || 0)),
+          Math.max(0, Math.round(input.audioSizeBytes || 0)),
+          now,
           collectionId,
           now,
           now,
@@ -179,9 +221,16 @@ export class MediaRepository {
     id: string,
     patch: {
       title?: string;
+      filePath?: string;
       audioPath?: string;
       subtitlePath?: string;
+      thumbnailPath?: string | null;
+      mediaType?: MediaType;
       durationMs?: number;
+      fileSizeBytes?: number;
+      audioSizeBytes?: number;
+      videoSlimmed?: boolean;
+      lastPlayedAt?: number | null;
       transcriptStatus?: TranscriptStatus;
       transcriptError?: string | null;
       transcriptEngine?: TranscriptEngine | null;
@@ -192,10 +241,27 @@ export class MediaRepository {
 
     const now = Date.now();
     const title = patch.title !== undefined ? patch.title.trim() || existing.title : existing.title;
+    const filePath = patch.filePath !== undefined ? patch.filePath : existing.filePath;
     const audioPath = patch.audioPath !== undefined ? patch.audioPath : existing.audioPath ?? null;
     const subtitlePath =
       patch.subtitlePath !== undefined ? patch.subtitlePath : existing.subtitlePath ?? null;
-    const durationMs = patch.durationMs !== undefined ? Math.max(0, Math.round(patch.durationMs)) : existing.durationMs;
+    const thumbnailPath =
+      patch.thumbnailPath !== undefined ? patch.thumbnailPath : existing.thumbnailPath ?? null;
+    const mediaType = patch.mediaType ?? existing.mediaType;
+    const durationMs =
+      patch.durationMs !== undefined ? Math.max(0, Math.round(patch.durationMs)) : existing.durationMs;
+    const fileSizeBytes =
+      patch.fileSizeBytes !== undefined
+        ? Math.max(0, Math.round(patch.fileSizeBytes))
+        : existing.fileSizeBytes;
+    const audioSizeBytes =
+      patch.audioSizeBytes !== undefined
+        ? Math.max(0, Math.round(patch.audioSizeBytes))
+        : existing.audioSizeBytes;
+    const videoSlimmed =
+      patch.videoSlimmed !== undefined ? (patch.videoSlimmed ? 1 : 0) : existing.videoSlimmed ? 1 : 0;
+    const lastPlayedAt =
+      patch.lastPlayedAt !== undefined ? patch.lastPlayedAt : existing.lastPlayedAt;
     const transcriptStatus = patch.transcriptStatus ?? existing.transcriptStatus;
     const transcriptError =
       patch.transcriptError !== undefined ? patch.transcriptError : existing.transcriptError ?? null;
@@ -205,14 +271,23 @@ export class MediaRepository {
     this.db.transaction(() => {
       this.db.run(
         `UPDATE media_sources
-         SET title = ?, audio_path = ?, subtitle_path = ?, duration_ms = ?,
+         SET title = ?, file_path = ?, audio_path = ?, subtitle_path = ?, thumbnail_path = ?,
+             media_type = ?, duration_ms = ?, file_size_bytes = ?, audio_size_bytes = ?,
+             video_slimmed = ?, last_played_at = ?,
              transcript_status = ?, transcript_error = ?, transcript_engine = ?, updated_at = ?
          WHERE id = ?`,
         [
           title,
+          filePath,
           audioPath,
           subtitlePath,
+          thumbnailPath,
+          mediaType,
           durationMs,
+          fileSizeBytes,
+          audioSizeBytes,
+          videoSlimmed,
+          lastPlayedAt,
           transcriptStatus,
           transcriptError,
           transcriptEngine,
@@ -230,6 +305,10 @@ export class MediaRepository {
     });
 
     return this.getSource(id)!;
+  }
+
+  touchLastPlayed(id: string): void {
+    this.db.run('UPDATE media_sources SET last_played_at = ? WHERE id = ?', [Date.now(), id]);
   }
 
   deleteSource(id: string): MediaSource | null {

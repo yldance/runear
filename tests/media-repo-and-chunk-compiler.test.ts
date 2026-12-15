@@ -1,9 +1,14 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import { describe, expect, it } from 'vitest';
 import { LocalDatabase } from '../src/main/storage/database';
 import { BUILTIN_CHUNK_SCRIPTS, seedDatabaseIfEmpty } from '../src/main/storage/seed-data';
 import { MediaRepository } from '../src/main/storage/repositories/media-repo';
+import { SettingsRepository } from '../src/main/storage/repositories/settings-repo';
 import { WordbookRepository } from '../src/main/storage/repositories/wordbook-repo';
 import { ScriptRepository } from '../src/main/storage/repositories/script-repo';
+import { MediaService } from '../src/main/media/media-service';
 import { compileStudyItem } from '../src/shared/engine/script-compiler';
 import { DEFAULT_APP_SETTINGS } from '../src/shared/models/settings';
 
@@ -136,5 +141,78 @@ describe('MediaRepository and Chunk Script Compiler', () => {
     expect(silences.length).toBeGreaterThanOrEqual(4);
 
     db.close();
+  });
+
+  it('slims managed downloaded video to audio-only while keeping sentences & reporting accurate storage stats', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'runear-slim-test-'));
+    const db = await LocalDatabase.open(null);
+    seedDatabaseIfEmpty(db);
+
+    try {
+      const mediaRepo = new MediaRepository(db);
+      const settingsRepo = new SettingsRepository(db);
+      const mediaService = new MediaService(mediaRepo, settingsRepo, tmpDir, () => {});
+
+      const managedDownloadsDir = path.join(tmpDir, 'media-downloads');
+      const managedCacheDir = path.join(tmpDir, 'media-cache');
+      fs.mkdirSync(managedDownloadsDir, { recursive: true });
+      fs.mkdirSync(managedCacheDir, { recursive: true });
+
+      const fakeVideoPath = path.join(managedDownloadsDir, 'dl-test.mp4');
+      const fakeAudioPath = path.join(managedCacheDir, 'media-test.m4a');
+      fs.writeFileSync(fakeVideoPath, Buffer.alloc(120_000, 1));
+      fs.writeFileSync(fakeAudioPath, Buffer.alloc(12_000, 2));
+
+      const src = mediaRepo.createSource({
+        id: 'media-test',
+        title: 'Douyin IELTS Part 3',
+        filePath: fakeVideoPath,
+        audioPath: fakeAudioPath,
+        sourceUrl: 'https://v.douyin.com/example/',
+        sourcePlatform: 'douyin',
+        mediaType: 'video',
+        durationMs: 35_000,
+        fileSizeBytes: 120_000,
+        audioSizeBytes: 12_000,
+      });
+
+      mediaRepo.replaceSentences(src.id, [
+        {
+          mediaSourceId: src.id,
+          startMs: 0,
+          endMs: 4000,
+          transcript: 'The pace of life can feel slower.',
+          translationZh: '生活节奏可能会更慢。',
+          linkingNotes: ['pace of → 辅元连读'],
+          tags: [],
+        },
+      ]);
+
+      const statsBefore = mediaService.getStorageStats();
+      expect(statsBefore.videoFileCount).toBe(1);
+      expect(statsBefore.videoBytes).toBe(120_000);
+      expect(statsBefore.reclaimableBytes).toBe(120_000);
+
+      const slimmed = await mediaService.slimToAudioOnly(src.id);
+      expect(slimmed.freedBytes).toBe(120_000);
+      expect(slimmed.source.videoSlimmed).toBe(true);
+      expect(slimmed.source.mediaType).toBe('audio');
+      expect(fs.existsSync(fakeVideoPath)).toBe(false);
+      expect(fs.existsSync(fakeAudioPath)).toBe(true);
+
+      // All sentences, translations, and linking notes stay 100% intact
+      const remainingSentences = mediaService.listSentences(src.id);
+      expect(remainingSentences).toHaveLength(1);
+      expect(remainingSentences[0].payload.translationZh).toBe('生活节奏可能会更慢。');
+
+      const statsAfter = mediaService.getStorageStats();
+      expect(statsAfter.slimmedCount).toBe(1);
+      expect(statsAfter.videoBytes).toBe(0);
+      expect(statsAfter.audioBytes).toBe(12_000);
+      expect(statsAfter.reclaimableBytes).toBe(0);
+    } finally {
+      db.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

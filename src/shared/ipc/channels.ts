@@ -21,9 +21,13 @@ import type {
 import type { AppSettings, FloatingMode, TtsEngineKind } from '../models/settings';
 import type { CatalogFetchResult, InstallPackResult } from '../models/catalog';
 import type {
+  DownloaderRuntimeStatus,
+  ImportMediaFromUrlRequest,
+  ImportMediaFromUrlResult,
   ImportMediaRequest,
   ImportSubtitleRequest,
   MediaSource,
+  MediaStorageStats,
   MediaTaskProgress,
   TranscribeMediaRequest,
   WhisperModelId,
@@ -132,6 +136,16 @@ export const IPC_CHANNELS = {
   MEDIA_GET_WHISPER_STATUS: 'media:get-whisper-status',
   MEDIA_DOWNLOAD_WHISPER_MODEL: 'media:download-whisper-model',
   MEDIA_INSTALL_WHISPER_BREW: 'media:install-whisper-brew',
+  MEDIA_IMPORT_FROM_URL: 'media:import-from-url',
+  MEDIA_CANCEL_URL_DOWNLOAD: 'media:cancel-url-download',
+  MEDIA_GET_DOWNLOADER_STATUS: 'media:get-downloader-status',
+  MEDIA_INSTALL_DOWNLOADER_BREW: 'media:install-downloader-brew',
+  MEDIA_SLIM_TO_AUDIO: 'media:slim-to-audio',
+  MEDIA_BATCH_SLIM: 'media:batch-slim',
+  MEDIA_GET_STORAGE_STATS: 'media:get-storage-stats',
+  MEDIA_PICK_STORAGE_DIR: 'media:pick-storage-dir',
+  MEDIA_OPEN_STORAGE_DIR: 'media:open-storage-dir',
+  MEDIA_TOUCH_LAST_PLAYED: 'media:touch-last-played',
   MEDIA_TASK_PROGRESS: 'media:task-progress',
 } as const;
 
@@ -285,6 +299,16 @@ export interface ElsApi {
     getWhisperStatus: () => Promise<WhisperRuntimeStatus>;
     downloadWhisperModel: (modelId: WhisperModelId) => Promise<WhisperRuntimeStatus>;
     installWhisperViaBrew: () => Promise<WhisperRuntimeStatus>;
+    importFromUrl: (req: ImportMediaFromUrlRequest) => Promise<ImportMediaFromUrlResult>;
+    cancelUrlDownload: () => Promise<void>;
+    getDownloaderStatus: () => Promise<DownloaderRuntimeStatus>;
+    installDownloaderViaBrew: () => Promise<DownloaderRuntimeStatus>;
+    slimToAudio: (mediaSourceId: string) => Promise<{ source: MediaSource; freedBytes: number }>;
+    batchSlimToAudio: (mediaIds?: string[]) => Promise<{ slimmedCount: number; freedBytes: number }>;
+    getStorageStats: () => Promise<MediaStorageStats>;
+    pickStorageDir: () => Promise<string | null>;
+    openStorageDir: () => Promise<void>;
+    touchLastPlayed: (mediaSourceId: string) => Promise<void>;
     onTaskProgress: (cb: (progress: MediaTaskProgress) => void) => () => void;
   };
 }

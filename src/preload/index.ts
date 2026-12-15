@@ -152,6 +152,19 @@ const api: ElsApi = {
     downloadWhisperModel: (modelId) =>
       ipcRenderer.invoke(IPC_CHANNELS.MEDIA_DOWNLOAD_WHISPER_MODEL, modelId),
     installWhisperViaBrew: () => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_INSTALL_WHISPER_BREW),
+    importFromUrl: (req) => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_IMPORT_FROM_URL, req),
+    cancelUrlDownload: () => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_CANCEL_URL_DOWNLOAD),
+    getDownloaderStatus: () => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_GET_DOWNLOADER_STATUS),
+    installDownloaderViaBrew: () => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_INSTALL_DOWNLOADER_BREW),
+    slimToAudio: (mediaSourceId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.MEDIA_SLIM_TO_AUDIO, mediaSourceId),
+    batchSlimToAudio: (mediaIds) =>
+      ipcRenderer.invoke(IPC_CHANNELS.MEDIA_BATCH_SLIM, mediaIds),
+    getStorageStats: () => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_GET_STORAGE_STATS),
+    pickStorageDir: () => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_PICK_STORAGE_DIR),
+    openStorageDir: () => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_OPEN_STORAGE_DIR),
+    touchLastPlayed: (mediaSourceId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.MEDIA_TOUCH_LAST_PLAYED, mediaSourceId),
     onTaskProgress: (cb: (progress: MediaTaskProgress) => void) =>
       subscribe(IPC_CHANNELS.MEDIA_TASK_PROGRESS, cb),
   },

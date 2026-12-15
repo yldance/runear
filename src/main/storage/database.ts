@@ -165,6 +165,27 @@ export class LocalDatabase {
     if (!mediaNames.has('transcript_engine')) {
       this.db.run('ALTER TABLE media_sources ADD COLUMN transcript_engine TEXT');
     }
+    if (!mediaNames.has('source_url')) {
+      this.db.run('ALTER TABLE media_sources ADD COLUMN source_url TEXT');
+    }
+    if (!mediaNames.has('source_platform')) {
+      this.db.run("ALTER TABLE media_sources ADD COLUMN source_platform TEXT NOT NULL DEFAULT 'local'");
+    }
+    if (!mediaNames.has('thumbnail_path')) {
+      this.db.run('ALTER TABLE media_sources ADD COLUMN thumbnail_path TEXT');
+    }
+    if (!mediaNames.has('file_size_bytes')) {
+      this.db.run('ALTER TABLE media_sources ADD COLUMN file_size_bytes INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!mediaNames.has('audio_size_bytes')) {
+      this.db.run('ALTER TABLE media_sources ADD COLUMN audio_size_bytes INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!mediaNames.has('video_slimmed')) {
+      this.db.run('ALTER TABLE media_sources ADD COLUMN video_slimmed INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!mediaNames.has('last_played_at')) {
+      this.db.run('ALTER TABLE media_sources ADD COLUMN last_played_at INTEGER');
+    }
   }
 
   run(sql: string, params: unknown[] = []): void {

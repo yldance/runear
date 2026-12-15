@@ -1,5 +1,5 @@
 import type { ListeningSessionConfig } from './session';
-import type { WhisperModelId } from './media';
+import type { CookieBrowser, WhisperModelId } from './media';
 
 export type FloatingMode = 'pill' | 'card';
 
@@ -69,9 +69,19 @@ export interface WhisperConfig {
   autoMergeSentences: boolean;
 }
 
+export interface DownloaderConfig {
+  customYtDlpPath: string;
+  cookieBrowser: CookieBrowser;
+  preferRemoteSubtitles: boolean;
+  autoTranscribeAfterDownload: boolean;
+  maxVideoHeight: number; // e.g. 720 or 1080
+}
+
 export interface MediaSettings {
   whisper: WhisperConfig;
   gemini: GeminiConfig;
+  downloader: DownloaderConfig;
+  customStorageDir: string;
   defaultChunkScriptId: string;
 }
 
@@ -359,6 +369,14 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
       baseUrl: 'https://generativelanguage.googleapis.com',
       model: 'gemini-2.5-flash',
     },
+    downloader: {
+      customYtDlpPath: '',
+      cookieBrowser: 'none',
+      preferRemoteSubtitles: true,
+      autoTranscribeAfterDownload: true,
+      maxVideoHeight: 720,
+    },
+    customStorageDir: '',
     defaultChunkScriptId: 'builtin-chunk-intensive',
   },
   defaultBatchSize: 20,

@@ -12,6 +12,7 @@ import type {
   WordItemPayload,
 } from '@shared/models/study-item';
 import type {
+  ImportMediaFromUrlRequest,
   ImportMediaRequest,
   ImportSubtitleRequest,
   TranscribeMediaRequest,
@@ -82,6 +83,13 @@ function guessMediaMimeType(filePath: string): string {
       return 'audio/ogg';
     case '.flac':
       return 'audio/flac';
+    case '.jpg':
+    case '.jpeg':
+      return 'image/jpeg';
+    case '.png':
+      return 'image/png';
+    case '.webp':
+      return 'image/webp';
     default:
       return 'application/octet-stream';
   }
@@ -148,12 +156,14 @@ function registerAudioProtocol(audioService: AudioService): void {
 function registerMediaProtocol(mediaService: MediaService): void {
   protocol.handle('els-media', (request) => {
     const url = new URL(request.url);
-    const kind = url.hostname; // 'video' | 'audio'
+    const kind = url.hostname; // 'video' | 'audio' | 'thumb'
     const mediaId = decodeURIComponent(url.pathname.replace(/^\/+/, ''));
     const filePath =
-      kind === 'audio'
-        ? mediaService.resolveAudioFilePath(mediaId)
-        : mediaService.resolveVideoFilePath(mediaId);
+      kind === 'thumb'
+        ? mediaService.resolveThumbFilePath(mediaId)
+        : kind === 'audio'
+          ? mediaService.resolveAudioFilePath(mediaId)
+          : mediaService.resolveVideoFilePath(mediaId);
     if (!filePath) {
       return new Response('Media source not found', { status: 404 });
     }
@@ -187,18 +197,30 @@ async function bootstrap(): Promise<void> {
   const mediaRepo = new MediaRepository(db);
   const initialSettings = settingsRepo.get();
 
-  const resolveProxyAgentForUrl = async (
-    targetUrl: string,
-  ): Promise<import('http').Agent | undefined> => {
+  const resolveProxyUrlForUrl = async (targetUrl: string): Promise<string | undefined> => {
     try {
       const proxyStr = await session.defaultSession.resolveProxy(targetUrl);
-      const match = proxyStr.match(/(?:PROXY|HTTPS)\s+([^;\s]+)/i);
+      const match = proxyStr.match(/(?:PROXY|HTTPS|SOCKS5?)\s+([^;\s]+)/i);
       if (match?.[1]) {
-        const proxyUrl = match[1].includes('://') ? match[1] : `http://${match[1]}`;
-        return new HttpsProxyAgent(proxyUrl) as unknown as import('http').Agent;
+        const scheme = /^SOCKS5/i.test(match[0])
+          ? 'socks5://'
+          : /^SOCKS/i.test(match[0])
+            ? 'socks://'
+            : 'http://';
+        return match[1].includes('://') ? match[1] : `${scheme}${match[1]}`;
       }
     } catch {
       // Fall back to direct connection
+    }
+    return undefined;
+  };
+
+  const resolveProxyAgentForUrl = async (
+    targetUrl: string,
+  ): Promise<import('http').Agent | undefined> => {
+    const proxyUrl = await resolveProxyUrlForUrl(targetUrl);
+    if (proxyUrl && proxyUrl.startsWith('http')) {
+      return new HttpsProxyAgent(proxyUrl) as unknown as import('http').Agent;
     }
     return undefined;
   };
@@ -228,6 +250,7 @@ async function bootstrap(): Promise<void> {
       windowManager?.broadcastToAll(IPC_CHANNELS.MEDIA_TASK_PROGRESS, progress);
     },
     resolveProxyAgentForUrl,
+    resolveProxyUrlForUrl,
   );
   registerMediaProtocol(mediaService);
 
@@ -541,6 +564,38 @@ async function bootstrap(): Promise<void> {
   ipcMain.handle(IPC_CHANNELS.MEDIA_INSTALL_WHISPER_BREW, () =>
     mediaService.installWhisperViaBrew(),
   );
+  ipcMain.handle(IPC_CHANNELS.MEDIA_IMPORT_FROM_URL, (_e, req: ImportMediaFromUrlRequest) =>
+    mediaService.importFromUrl(req),
+  );
+  ipcMain.handle(IPC_CHANNELS.MEDIA_CANCEL_URL_DOWNLOAD, () => {
+    mediaService.cancelUrlDownload();
+  });
+  ipcMain.handle(IPC_CHANNELS.MEDIA_GET_DOWNLOADER_STATUS, () =>
+    mediaService.getDownloaderStatus(),
+  );
+  ipcMain.handle(IPC_CHANNELS.MEDIA_INSTALL_DOWNLOADER_BREW, () =>
+    mediaService.installDownloaderViaBrew(),
+  );
+  ipcMain.handle(IPC_CHANNELS.MEDIA_SLIM_TO_AUDIO, (_e, mediaSourceId: string) =>
+    mediaService.slimToAudioOnly(mediaSourceId),
+  );
+  ipcMain.handle(IPC_CHANNELS.MEDIA_BATCH_SLIM, (_e, mediaIds?: string[]) =>
+    mediaService.batchSlimToAudio(mediaIds),
+  );
+  ipcMain.handle(IPC_CHANNELS.MEDIA_GET_STORAGE_STATS, () => mediaService.getStorageStats());
+  ipcMain.handle(IPC_CHANNELS.MEDIA_PICK_STORAGE_DIR, async () => {
+    const res = await dialog.showOpenDialog({
+      title: '选择视频与音频媒体库存储文件夹',
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0];
+  });
+  ipcMain.handle(IPC_CHANNELS.MEDIA_OPEN_STORAGE_DIR, async () => {
+    await shell.openPath(mediaService.getActiveStorageRoot());
+  });
+  ipcMain.handle(IPC_CHANNELS.MEDIA_TOUCH_LAST_PLAYED, (_e, mediaSourceId: string) => {
+    mediaService.touchLastPlayed(mediaSourceId);
+  });
 
   // Show main studio window on launch
   windowManager.showMainWindow();
