@@ -115,3 +115,35 @@ export function extractVideoUrlFromInput(rawInput: string): ParsedVideoLink | nu
     platformLabel,
   };
 }
+
+export type SniffedStreamKind = 'dash-audio' | 'dash-video' | 'muxed';
+
+/**
+ * Classifies a captured media stream URL/Content-Type into DASH audio-only,
+ * DASH video-only (e.g. Douyin Bento4 `media-video-hvc1` + `media-audio-und-mp4a`),
+ * or standard muxed video+audio stream.
+ */
+export function classifySniffedStreamKind(urlStr: string, contentType = ''): SniffedStreamKind {
+  const lowerUrl = urlStr.toLowerCase();
+  const lowerCt = contentType.toLowerCase();
+
+  if (
+    lowerCt.includes('audio/') ||
+    lowerUrl.includes('/media-audio-') ||
+    lowerUrl.includes('mime_type=audio') ||
+    lowerUrl.includes('audio_only') ||
+    (lowerUrl.includes('mp4a') && !lowerUrl.includes('/media-video-'))
+  ) {
+    return 'dash-audio';
+  }
+
+  if (
+    lowerUrl.includes('/media-video-') ||
+    lowerUrl.includes('video_only') ||
+    lowerUrl.includes('mime_type=video_only')
+  ) {
+    return 'dash-video';
+  }
+
+  return 'muxed';
+}

@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { extractVideoUrlFromInput } from '../src/shared/engine/video-url-parser';
+import {
+  classifySniffedStreamKind,
+  extractVideoUrlFromInput,
+} from '../src/shared/engine/video-url-parser';
 import { LocalDatabase } from '../src/main/storage/database';
 import { MediaRepository } from '../src/main/storage/repositories/media-repo';
 
@@ -63,5 +66,29 @@ describe('video-url-parser', () => {
     expect(found?.id).toBe(created.id);
 
     db.close();
+  });
+
+  it('classifies Douyin DASH video-only, DASH audio-only, and standard muxed streams accurately', () => {
+    expect(
+      classifySniffedStreamKind(
+        'https://v3-dy-o.zjcdn.com/xxx/media-audio-und-mp4a/?a=6383',
+        'video/mp4',
+      ),
+    ).toBe('dash-audio');
+    expect(
+      classifySniffedStreamKind(
+        'https://v3-dy-o.zjcdn.com/xxx/media-video-hvc1/?a=6383',
+        'video/mp4',
+      ),
+    ).toBe('dash-video');
+    expect(
+      classifySniffedStreamKind(
+        'https://v26-web.douyinvod.com/xxx/video/tos/cn/normal-muxed.mp4',
+        'video/mp4',
+      ),
+    ).toBe('muxed');
+    expect(
+      classifySniffedStreamKind('https://cdn.example.com/track.m4a', 'audio/mp4'),
+    ).toBe('dash-audio');
   });
 });

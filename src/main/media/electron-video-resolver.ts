@@ -4,6 +4,7 @@ import https from 'https';
 import path from 'path';
 import type { Agent } from 'http';
 import { BrowserWindow, session } from 'electron';
+import { classifySniffedStreamKind } from '@shared/engine/video-url-parser';
 import type { MediaSourcePlatform, MediaTaskProgress } from '@shared/models/media';
 
 const DESKTOP_CHROME_UA =
@@ -20,6 +21,8 @@ const IGNORED_MEDIA_PATTERNS = [
 
 export interface SniffedVideoInfo {
   videoUrl: string;
+  /** Present when the platform serves separate DASH video + audio tracks (e.g. Douyin long/HD videos). */
+  audioUrl?: string;
   title: string;
   durationMs: number;
   referer: string;
@@ -244,10 +247,20 @@ export async function sniffVideoInElectron(
 
   try {
     let latestTitle = '';
-    let bestVideoUrl = '';
-    let bestTotalBytes = 0;
+    let bestMuxedUrl = '';
+    let bestMuxedBytes = 0;
+    let bestDashVideoUrl = '';
+    let bestDashVideoBytes = 0;
+    let bestDashAudioUrl = '';
+    let bestDashAudioBytes = 0;
     let resolveReady: (() => void) | null = null;
     let settleTimer: NodeJS.Timeout | null = null;
+
+    const hasUsableStreams = (): boolean =>
+      Boolean(bestMuxedUrl || (bestDashVideoUrl && bestDashAudioUrl));
+
+    const hasAnyStream = (): boolean =>
+      Boolean(bestMuxedUrl || bestDashVideoUrl || bestDashAudioUrl);
 
     const triggerResolveSoon = (delayMs: number): void => {
       if (settleTimer) clearTimeout(settleTimer);
@@ -256,10 +269,23 @@ export async function sniffVideoInElectron(
       }, delayMs);
     };
 
+    const scheduleSettle = (): void => {
+      const hasRealTitle = Boolean(
+        latestTitle && !latestTitle.includes('在抖音记录美好生活') && latestTitle.length > 3,
+      );
+      if (hasUsableStreams()) {
+        // Both DASH video+audio (or a muxed stream) captured: resolve quickly once title is ready
+        triggerResolveSoon(hasRealTitle ? 350 : 1500);
+      } else if (bestDashVideoUrl || bestDashAudioUrl) {
+        // Only half of a DASH pair arrived so far: wait up to 3.5s for the companion track
+        triggerResolveSoon(3500);
+      }
+    };
+
     win.webContents.on('page-title-updated', (_e, title) => {
       if (title && !title.includes('验证')) {
         latestTitle = title;
-        if (bestVideoUrl) {
+        if (hasUsableStreams()) {
           triggerResolveSoon(300);
         }
       }
@@ -271,27 +297,45 @@ export async function sniffVideoInElectron(
       const ct = (headers['content-type']?.[0] || headers['Content-Type']?.[0] || '').toLowerCase();
       const totalBytes = parseResponseTotalBytes(headers);
 
-      const looksLikeVideo =
+      const looksLikeMedia =
         ct.includes('video/') ||
+        ct.includes('audio/') ||
         details.url.includes('zjcdn.com') ||
         details.url.includes('douyinvod.com') ||
         details.url.includes('xhscdn.com');
 
-      if (!looksLikeVideo || !isRealVideoUrl(details.url)) return;
-      // Ignore tiny probe clips (< 150 KB) when total size is known
-      if (totalBytes > 0 && totalBytes < 150_000) return;
+      if (!looksLikeMedia || !isRealVideoUrl(details.url)) return;
+      // Ignore tiny probe/icon clips when total size is known (allow smaller audio tracks >= 30KB)
+      const streamKind = classifySniffedStreamKind(details.url, ct);
+      const minBytes = streamKind === 'dash-audio' ? 30_000 : 150_000;
+      if (totalBytes > 0 && totalBytes < minBytes) return;
 
-      if (!bestVideoUrl || totalBytes > bestTotalBytes) {
-        bestVideoUrl = details.url;
-        bestTotalBytes = Math.max(bestTotalBytes, totalBytes);
+      let updated = false;
+      if (streamKind === 'dash-audio') {
+        if (!bestDashAudioUrl || totalBytes > bestDashAudioBytes) {
+          bestDashAudioUrl = details.url;
+          bestDashAudioBytes = Math.max(bestDashAudioBytes, totalBytes);
+          updated = true;
+        }
+      } else if (streamKind === 'dash-video') {
+        if (!bestDashVideoUrl || totalBytes > bestDashVideoBytes) {
+          bestDashVideoUrl = details.url;
+          bestDashVideoBytes = Math.max(bestDashVideoBytes, totalBytes);
+          updated = true;
+        }
+      } else {
+        if (!bestMuxedUrl || totalBytes > bestMuxedBytes) {
+          bestMuxedUrl = details.url;
+          bestMuxedBytes = Math.max(bestMuxedBytes, totalBytes);
+          updated = true;
+        }
+      }
+
+      if (updated) {
         if (!latestTitle && !win.isDestroyed()) {
           latestTitle = win.webContents.getTitle() || '';
         }
-        // If we already have a meaningful title, resolve almost immediately; else wait up to 1.5s for title
-        const hasRealTitle = Boolean(
-          latestTitle && !latestTitle.includes('在抖音记录美好生活') && latestTitle.length > 3,
-        );
-        triggerResolveSoon(hasRealTitle ? 350 : 1500);
+        scheduleSettle();
       }
     };
 
@@ -315,7 +359,7 @@ export async function sniffVideoInElectron(
           return;
         }
         const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
-        if (elapsedSec >= 3 && elapsedSec !== lastTickSec && !bestVideoUrl) {
+        if (elapsedSec >= 3 && elapsedSec !== lastTickSec && !hasAnyStream()) {
           lastTickSec = elapsedSec;
           const gentlePct = Math.min(20, 12 + Math.floor(elapsedSec / 3));
           onProgress({
@@ -347,7 +391,10 @@ export async function sniffVideoInElectron(
       throw new Error('已取消链接下载');
     }
 
-    if (!bestVideoUrl) {
+    const chosenVideoUrl = bestMuxedUrl || bestDashVideoUrl || bestDashAudioUrl;
+    const chosenAudioUrl = bestMuxedUrl ? undefined : bestDashAudioUrl || undefined;
+
+    if (!chosenVideoUrl) {
       throw new Error(
         `未能在 ${platformLabel} 页面获取到视频流（可能触发了人机验证或链接已失效）。你可以稍后重试，或展开「高级选项」选择已登录该平台的浏览器 Cookie。`,
       );
@@ -362,7 +409,8 @@ export async function sniffVideoInElectron(
     const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
 
     return {
-      videoUrl: bestVideoUrl,
+      videoUrl: chosenVideoUrl,
+      audioUrl: chosenAudioUrl,
       title: cleanPageTitle(finalRawTitle, platformLabel),
       durationMs: 0,
       referer: `${urlObj.origin}/`,

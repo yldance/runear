@@ -164,6 +164,31 @@ export class AudioExtractor {
     return stdout.trim();
   }
 
+  async hasAudioStream(filePath: string): Promise<boolean | null> {
+    const ffprobe = findFfprobePath();
+    if (!ffprobe) return null;
+    try {
+      const { stdout } = await execFileAsync(
+        ffprobe,
+        [
+          '-v',
+          'error',
+          '-select_streams',
+          'a',
+          '-show_entries',
+          'stream=codec_type',
+          '-of',
+          'csv=p=0',
+          filePath,
+        ],
+        { timeout: 15_000 },
+      );
+      return stdout.trim().length > 0;
+    } catch {
+      return null;
+    }
+  }
+
   async probeDurationMs(filePath: string): Promise<number> {
     const ffprobe = findFfprobePath();
     if (ffprobe) {
@@ -221,6 +246,13 @@ export class AudioExtractor {
       return { audioPath: outputM4aPath, durationMs };
     }
 
+    const hasAudio = await this.hasAudioStream(inputPath);
+    if (hasAudio === false) {
+      throw new Error(
+        '该视频文件不包含音轨（可能是仅画面的纯视频流），无法提取语音进行精听。如果是通过在线链接导入的，请删除该素材后重新粘贴链接导入。',
+      );
+    }
+
     const ffmpeg = findFfmpegPath();
     if (ffmpeg) {
       const tmpOut = `${outputM4aPath}.tmp.m4a`;
@@ -251,6 +283,15 @@ export class AudioExtractor {
         return { audioPath: outputM4aPath, durationMs };
       } catch (err) {
         fs.rmSync(tmpOut, { force: true });
+        const errText = `${(err as Error).message || ''} ${(err as { stderr?: string }).stderr || ''}`;
+        if (
+          errText.includes('does not contain any stream') ||
+          errText.includes('matches no streams')
+        ) {
+          throw new Error(
+            '该视频文件不包含音轨（可能是仅画面的纯视频流），无法提取语音进行精听。如果是通过在线链接导入的，请删除该素材后重新粘贴链接导入。',
+          );
+        }
         // Fall through to native macOS helper if supported
         if (!APPLE_NATIVE_EXTS.has(ext)) {
           throw new Error(`ffmpeg 提取音频失败：${(err as Error).message}`);
@@ -259,9 +300,19 @@ export class AudioExtractor {
     }
 
     if (process.platform === 'darwin' && APPLE_NATIVE_EXTS.has(ext)) {
-      const out = await this.runSwiftHelper(['extract-m4a', inputPath, outputM4aPath]);
-      const durationMs = Number(out) || (await this.probeDurationMs(outputM4aPath));
-      return { audioPath: outputM4aPath, durationMs };
+      try {
+        const out = await this.runSwiftHelper(['extract-m4a', inputPath, outputM4aPath]);
+        const durationMs = Number(out) || (await this.probeDurationMs(outputM4aPath));
+        return { audioPath: outputM4aPath, durationMs };
+      } catch (err) {
+        const msg = (err as Error).message || '';
+        if (msg.includes('Operation Stopped')) {
+          throw new Error(
+            '系统音轨提取失败（Operation Stopped）：该视频可能不含音轨、编码不受 macOS 原生导出支持或文件不完整。请确认视频有声音后重试，或删除后重新导入。',
+          );
+        }
+        throw err;
+      }
     }
 
     throw new Error(

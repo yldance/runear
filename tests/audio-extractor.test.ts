@@ -3,7 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { describe, expect, it } from 'vitest';
-import { AudioExtractor } from '../src/main/media/audio-extractor';
+import { AudioExtractor, findFfmpegPath } from '../src/main/media/audio-extractor';
 
 describe('AudioExtractor (macOS native zero-ffmpeg pipeline)', () => {
   it.skipIf(process.platform !== 'darwin')(
@@ -41,5 +41,37 @@ describe('AudioExtractor (macOS native zero-ffmpeg pipeline)', () => {
       }
     },
     30_000,
+  );
+
+  it.skipIf(!findFfmpegPath())(
+    'reports a clear Chinese error instead of Operation Stopped when video has no audio track',
+    async () => {
+      const ffmpeg = findFfmpegPath()!;
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'runear-no-audio-test-'));
+      try {
+        const silentVideo = path.join(tmpDir, 'silent.mp4');
+        const outM4a = path.join(tmpDir, 'out.m4a');
+        execFileSync(ffmpeg, [
+          '-y',
+          '-f',
+          'lavfi',
+          '-i',
+          'color=c=black:s=160x120:d=1',
+          '-c:v',
+          'libx264',
+          '-an',
+          silentVideo,
+        ]);
+
+        const extractor = new AudioExtractor(path.join(tmpDir, 'tools'));
+        expect(await extractor.hasAudioStream(silentVideo)).toBe(false);
+        await expect(extractor.extractCachedAudio(silentVideo, outM4a)).rejects.toThrow(
+          /不包含音轨/,
+        );
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    },
+    20_000,
   );
 });

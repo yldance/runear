@@ -719,24 +719,33 @@ export class MediaService {
       throw new Error('未识别到有效视频链接，请粘贴包含 https:// 的 YouTube、B站或抖音链接/分享文本');
     }
 
-    // Reuse already-downloaded video for the same URL unless forced
+    // Reuse already-downloaded video for the same URL unless forced or previous file had no audio track
     if (!req.forceRedownload) {
       const existing = this.mediaRepo.findSourceByUrl(parsed.url);
       if (existing && fs.existsSync(existing.filePath)) {
-        this.onProgress({
-          mediaSourceId: existing.id,
-          taskType: 'import_url',
-          stage: 'done',
-          percent: 100,
-          message: `该链接已保存在本地视频库中，直接打开「${existing.title}」（无需重复下载）`,
-          done: true,
-        });
-        return {
-          source: existing,
-          reusedExisting: true,
-          subtitleSource: existing.sentenceCount > 0 ? 'remote' : 'none',
-          sentenceCount: existing.sentenceCount,
-        };
+        const hasValidAudio =
+          Boolean(existing.audioPath && fs.existsSync(existing.audioPath)) ||
+          (await this.extractor.hasAudioStream(existing.filePath)) !== false;
+
+        if (hasValidAudio) {
+          this.onProgress({
+            mediaSourceId: existing.id,
+            taskType: 'import_url',
+            stage: 'done',
+            percent: 100,
+            message: `该链接已保存在本地视频库中，直接打开「${existing.title}」（无需重复下载）`,
+            done: true,
+          });
+          return {
+            source: existing,
+            reusedExisting: true,
+            subtitleSource: existing.sentenceCount > 0 ? 'remote' : 'none',
+            sentenceCount: existing.sentenceCount,
+          };
+        }
+
+        // Previous download was a mute video-only stream; remove broken entry so fresh DASH merge replaces it
+        await this.deleteMedia(existing.id, true);
       }
     }
 

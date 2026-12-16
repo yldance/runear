@@ -1,8 +1,11 @@
-import { spawn, type ChildProcess } from 'child_process';
+import { execFile, spawn, type ChildProcess } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { promisify } from 'util';
 import type { Agent } from 'http';
+
+const execFileAsync = promisify(execFile);
 import type {
   CookieBrowser,
   DownloaderRuntimeStatus,
@@ -412,27 +415,150 @@ export class OnlineVideoService {
     if (signal.cancelled) throw new Error('已取消链接下载');
 
     fs.mkdirSync(destDir, { recursive: true });
-    const finalMediaPath = path.join(destDir, `${downloadId}.mp4`);
     const proxyAgent = this.proxyAgentResolver
       ? await this.proxyAgentResolver(info.videoUrl)
       : undefined;
 
-    onProgress({
-      taskType: 'import_url',
-      stage: 'downloading',
-      percent: 22,
-      message: `已获取 ${platformLabel} 视频流「${info.title.slice(0, 28)}」，开始下载...`,
-      done: false,
-    });
+    const hasSeparateDashAudio = Boolean(info.audioUrl && info.audioUrl !== info.videoUrl);
 
-    await downloadDirectStreamToFile(
-      info,
-      finalMediaPath,
-      platformLabel,
-      onProgress,
-      signal,
-      proxyAgent,
-    );
+    // Audio-only mode on DASH video: download ONLY the compact audio track (~10x faster!)
+    if (options.audioOnly && info.audioUrl) {
+      const finalAudioPath = path.join(destDir, `${downloadId}.m4a`);
+      onProgress({
+        taskType: 'import_url',
+        stage: 'downloading',
+        percent: 22,
+        message: `已获取 ${platformLabel} 纯音轨「${info.title.slice(0, 26)}」，开始高速下载...`,
+        done: false,
+      });
+      await downloadDirectStreamToFile(
+        { ...info, videoUrl: info.audioUrl },
+        finalAudioPath,
+        `${platformLabel} 音轨`,
+        onProgress,
+        signal,
+        proxyAgent,
+      );
+      return {
+        downloadId,
+        sourceUrl,
+        canonicalUrl,
+        platform,
+        platformLabel,
+        title: options.customTitle?.trim() || info.title,
+        filePath: finalAudioPath,
+        durationMs: info.durationMs,
+      };
+    }
+
+    const finalMediaPath = path.join(destDir, `${downloadId}.mp4`);
+
+    if (hasSeparateDashAudio && info.audioUrl) {
+      const ffmpegPath = findFfmpegPath();
+      if (!ffmpegPath) {
+        throw new Error(
+          `该 ${platformLabel} 高清长视频采用音画分离 (DASH) 格式，需要本机安装 ffmpeg 才能合并音轨。请先在「偏好设置 → 在线链接解析」一键安装 yt-dlp + ffmpeg，或勾选「仅下载纯音轨」。`,
+        );
+      }
+
+      const tempVideoPath = path.join(destDir, `${downloadId}.dash-video.mp4`);
+      const tempAudioPath = path.join(destDir, `${downloadId}.dash-audio.m4a`);
+
+      try {
+        onProgress({
+          taskType: 'import_url',
+          stage: 'downloading',
+          percent: 22,
+          message: `检测到 ${platformLabel} 音画分离高清流「${info.title.slice(0, 22)}」，正在下载视频轨...`,
+          done: false,
+        });
+        await downloadDirectStreamToFile(
+          info,
+          tempVideoPath,
+          `${platformLabel} 视频轨`,
+          (p) =>
+            onProgress({
+              ...p,
+              percent: Math.min(68, 22 + Math.round((Math.max(0, p.percent - 22) / 62) * 46)),
+            }),
+          signal,
+          proxyAgent,
+        );
+
+        if (signal.cancelled) throw new Error('已取消链接下载');
+
+        onProgress({
+          taskType: 'import_url',
+          stage: 'downloading',
+          percent: 70,
+          message: `视频轨完成，正在下载 ${platformLabel} 原声音轨...`,
+          done: false,
+        });
+        await downloadDirectStreamToFile(
+          { ...info, videoUrl: info.audioUrl },
+          tempAudioPath,
+          `${platformLabel} 音轨`,
+          (p) =>
+            onProgress({
+              ...p,
+              percent: Math.min(84, 70 + Math.round((Math.max(0, p.percent - 22) / 62) * 14)),
+            }),
+          signal,
+          proxyAgent,
+        );
+
+        if (signal.cancelled) throw new Error('已取消链接下载');
+
+        onProgress({
+          taskType: 'import_url',
+          stage: 'merging',
+          percent: 86,
+          message: '正在无损合并音视频轨为标准 MP4...',
+          done: false,
+        });
+
+        await execFileAsync(
+          ffmpegPath,
+          [
+            '-y',
+            '-i',
+            tempVideoPath,
+            '-i',
+            tempAudioPath,
+            '-c',
+            'copy',
+            '-map',
+            '0:v:0',
+            '-map',
+            '1:a:0',
+            '-movflags',
+            '+faststart',
+            finalMediaPath,
+          ],
+          { timeout: 180_000 },
+        );
+      } finally {
+        fs.rmSync(tempVideoPath, { force: true });
+        fs.rmSync(tempAudioPath, { force: true });
+      }
+    } else {
+      onProgress({
+        taskType: 'import_url',
+        stage: 'downloading',
+        percent: 22,
+        message: `已获取 ${platformLabel} 视频流「${info.title.slice(0, 28)}」，开始下载...`,
+        done: false,
+      });
+
+      await downloadDirectStreamToFile(
+        info,
+        finalMediaPath,
+        platformLabel,
+        onProgress,
+        signal,
+        proxyAgent,
+      );
+    }
 
     return {
       downloadId,
