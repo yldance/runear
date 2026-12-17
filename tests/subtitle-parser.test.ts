@@ -101,6 +101,91 @@ Second sentence after an hour.
     expect(merged[3].text).toBe('After a long pause');
   });
 
+  it('splits multi-sentence blocks and heals broken cross-cue sentence boundaries', () => {
+    const messyCues = [
+      {
+        startMs: 0,
+        endMs: 11000,
+        text: "Welcome back to another video guys. Today we're going to be learning easy beginner English with beautiful nature. Start to work count and let's go. You can",
+      },
+      {
+        startMs: 11000,
+        endMs: 20800,
+        text: 'see here this guy is riding his bicycle. So this right here on this side of the road is a bicycle path. So this is just for bicycles and then that one is a',
+      },
+      {
+        startMs: 20800,
+        endMs: 24000,
+        text: 'walking path for pedestrians.',
+      },
+    ];
+
+    const cleaned = mergeCuesIntoSentences(messyCues);
+    expect(cleaned.map((c) => c.text)).toEqual([
+      'Welcome back to another video guys.',
+      "Today we're going to be learning easy beginner English with beautiful nature.",
+      "Start to work count and let's go.",
+      'You can see here this guy is riding his bicycle.',
+      'So this right here on this side of the road is a bicycle path.',
+      'So this is just for bicycles and then that one is a walking path for pedestrians.',
+    ]);
+    // Timestamps remain monotonic and non-overlapping
+    for (let i = 1; i < cleaned.length; i++) {
+      expect(cleaned[i].startMs).toBeGreaterThanOrEqual(cleaned[i - 1].startMs);
+      expect(cleaned[i].endMs).toBeGreaterThan(cleaned[i].startMs);
+    }
+  });
+
+  it('re-segments whisper.cpp -ojf token-level JSON into exact sentence boundaries across segments', () => {
+    const ojfJson = JSON.stringify({
+      transcription: [
+        {
+          offsets: { from: 0, to: 11000 },
+          text: ' Welcome back guys. You can',
+          tokens: [
+            { text: '[_BEG_]', offsets: { from: 0, to: 0 } },
+            { text: ' Welcome', offsets: { from: 120, to: 600 } },
+            { text: ' back', offsets: { from: 600, to: 950 } },
+            { text: ' guys', offsets: { from: 950, to: 1450 } },
+            { text: '.', offsets: { from: 1450, to: 1520 } },
+            { text: ' You', offsets: { from: 9800, to: 10200 } },
+            { text: ' can', offsets: { from: 10200, to: 10900 } },
+            { text: '[_TT_550]', offsets: { from: 11000, to: 11000 } },
+          ],
+        },
+        {
+          offsets: { from: 11000, to: 15000 },
+          text: ' see this bicycle. Version 3.5 is out!',
+          tokens: [
+            { text: ' see', offsets: { from: 11020, to: 11400 } },
+            { text: ' this', offsets: { from: 11400, to: 11700 } },
+            { text: ' bicycle', offsets: { from: 11700, to: 12450 } },
+            { text: '.', offsets: { from: 12450, to: 12550 } },
+            { text: ' Version', offsets: { from: 12900, to: 13400 } },
+            { text: ' 3', offsets: { from: 13400, to: 13600 } },
+            { text: '.', offsets: { from: 13600, to: 13650 } },
+            { text: '5', offsets: { from: 13650, to: 13800 } },
+            { text: ' is', offsets: { from: 13800, to: 14050 } },
+            { text: ' out', offsets: { from: 14050, to: 14500 } },
+            { text: '!', offsets: { from: 14500, to: 14650 } },
+          ],
+        },
+      ],
+    });
+
+    const sentences = parseWhisperJson(ojfJson);
+    expect(sentences.map((s) => s.text)).toEqual([
+      'Welcome back guys.',
+      'You can see this bicycle.',
+      'Version 3.5 is out!',
+    ]);
+    // Sentence 1 ends right around 1.52s (not 11s!) and Sentence 2 starts right around 9.8s!
+    expect(sentences[0].endMs).toBeLessThan(1800);
+    expect(sentences[1].startMs).toBeGreaterThan(9500);
+    expect(sentences[1].endMs).toBeLessThan(12800);
+    expect(sentences[2].startMs).toBeGreaterThan(12500);
+  });
+
   it('exports chunks to valid SRT and formats timestamps cleanly', () => {
     const payloads = cuesToChunkPayloads('media-1', [
       { startMs: 1250, endMs: 4800, text: 'Keep it pragmatic.' },

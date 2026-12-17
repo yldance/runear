@@ -336,7 +336,7 @@ export class WhisperService {
       wavPath,
       '-l',
       options.language || 'en',
-      '-oj',
+      '-ojf',
       '-of',
       outPrefix,
       '-pp',
