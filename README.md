@@ -4,7 +4,8 @@
 > 一款 **100% 本地运行** 的 macOS 英语听力练习桌面工具，专为 **边办公、边磨耳朵** 场景设计。  
 > 低干扰全局置顶悬浮窗 · 可自由编排的单词播报流水线 · 22,000+ 在线开源词库广场 · 盲听遮罩 · 全局快捷键 · 自然人声与离线兜底。
 
-📖 完整操作说明请查阅：[详细使用文档](docs/user-guide.md)
+📖 完整操作说明请查阅：[详细使用文档](docs/user-guide.md)  
+🤖 **让 AI Agent 一键全自动部署到你的 Mac**：请将 [AI Agent 部署指南](docs/AI_AGENT_DEPLOY.md) 交给 Claude Code / Cursor / Antigravity / Codex！
 
 ---
 
@@ -41,11 +42,25 @@
 * **后台静默预缓存 + 一键离线预热**：开听时后台自动静默缓存整组剩余词汇，也支持一键并发预热整组；已合成音频永久硬盘缓存，重复/复习 0ms 瞬播。
 * **多引擎自由切换**：除默认的 **本地 Kokoro** 外，仍完整保留 **Edge 云端语音** 与 **OpenAI 顶配播客（`gpt-4o-mini-tts`）** 供按需切换。
 
+### 5. 视频逐句精听工作台（本地离线 Whisper + 抖音 / B站 / YouTube 一键解析）
+* **多种导入方式**：支持拖拽/选择本地音视频（`mp4 / mov / mkv / m4a / mp3 / wav`）、导入 `SRT/VTT` 双语字幕，以及直接粘贴 **YouTube / B站 / 抖音（含手机分享口令）/ 小红书 / 网页视频链接** 一键解析下载；内置 Chromium 嗅探器免配 Cookie 解析抖音，并完整支持抖音高清长视频 **DASH 音画分离流无损合流**。
+* **100% 本地离线 Whisper.cpp 词级精准断句**：支持 Apple Silicon Metal GPU 加速离线转写，利用 `-ojf` 词级毫秒时间轴自动切分完整英文句子，彻底消除跨句截断与多句堆砌。
+* **三档精听粒度 0.1 秒无损切换 + 手动拆合句**：内置 **精细（2–6s）/ 标准（3.5–8s）/ 语块（6–12s）** 三档预设，自动合并过短碎句；基于本地词级缓存秒级重切（无需重跑 Whisper），并支持手动「合并邻句」与「点词拆成两句」。
+* **悬浮窗原声精听 + 可选免费 Gemini 增强**：视频原声切片直接推送到桌面置顶悬浮窗（支持自适应加宽增高完整展示长句）；可选填入免费 Google AI Studio Gemini Key，一键批量生成中文翻译、连读/弱读标注及点击字幕生词查释义入词库。
+* **可扩展 100+ 视频素材库与空间管理**：默认存放在独立专属目录 `~/Library/Application Support/RunEar/media-library`（支持自定义到任意目录/外接硬盘并自动迁移），支持一键「瘦身为纯音频」（释放 ~95% 视频空间，100% 保留原声音轨、字幕与悬浮窗复习）及删除时同步清理本机文件。
+
 ---
 
 ## 快速安装与使用（macOS）
 
-### 方式一：下载安装包直接安装（推荐，30 秒上手）
+### 方式一：让你的 AI Agent 全自动部署（推荐，与作者环境 100% 一致）
+如果你正在使用 **Claude Code / Cursor / Antigravity / Codex / Windsurf**，直接把下面这句话发给你的 Agent 即可自动完成克隆、Homebrew 工具链（`whisper-cpp` / `yt-dlp` / `ffmpeg`）、离线模型预下载（Kokoro-82M + Whisper `base.en`）、全量测试校验与 `RunEar.app` 打包启动：
+
+```text
+请阅读 https://github.com/yldance/runear/blob/main/docs/AI_AGENT_DEPLOY.md 并严格按文档步骤帮我在本机完整安装、预置离线模型、验证测试并打包启动 RunEar.app。
+```
+
+### 方式二：下载安装包直接安装（30 秒上手）
 1. 前往本仓库 [Releases 页面](https://github.com/yldance/runear/releases) 下载最新安装包：
    `RunEar-v0.5.0-mac-arm64.dmg`（适用于 Apple Silicon M1/M2/M3/M4 Mac）。
 2. 双击打开 `.dmg`，将 **`RunEar.app`** 拖入右侧 **`Applications`（应用程序）** 文件夹。
@@ -56,9 +71,9 @@
    ```
    之后即可从「应用程序」、Spotlight 或程序坞直接双击运行，无需再打开终端。
 
-### 方式二：从源码运行或自行打包 `.app / .dmg`（支持 Apple Silicon & Intel Mac）
+### 方式三：从源码运行或自行打包 `.app / .dmg`（支持 Apple Silicon & Intel Mac）
 
-> 环境要求：macOS + Node.js >= 20
+> 环境要求：macOS + Node.js >= 20（完整离线视频精听额外需要 Homebrew 安装 `whisper-cpp`、`yt-dlp`、`ffmpeg`，详见 [AI Agent 部署指南](docs/AI_AGENT_DEPLOY.md)）
 
 ```bash
 # 1. 克隆仓库
