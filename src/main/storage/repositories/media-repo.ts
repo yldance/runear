@@ -364,7 +364,11 @@ export class MediaRepository {
     return row ? rowToChunkItem(row) : null;
   }
 
-  replaceSentences(mediaSourceId: string, payloads: ChunkItemPayload[]): ChunkStudyItem[] {
+  replaceSentences(
+    mediaSourceId: string,
+    payloads: ChunkItemPayload[],
+    preservedByKey?: Map<string, { masteryStatus: string; isStarred: boolean }>,
+  ): ChunkStudyItem[] {
     const source = this.getSource(mediaSourceId);
     if (!source?.collectionId) {
       throw new Error(`MediaSource not found: ${mediaSourceId}`);
@@ -391,11 +395,15 @@ export class MediaRepository {
             : [],
           tags: Array.isArray(payload.tags) ? payload.tags : [],
         };
+        const key = normalized.transcript.toLowerCase();
+        const preserved = preservedByKey?.get(key);
+        const masteryStatus = preserved?.masteryStatus ?? 'new';
+        const isStarred = preserved?.isStarred ? 1 : 0;
         this.db.run(
           `INSERT INTO study_items
             (id, collection_id, item_type, payload_json, mastery_status, is_starred, listen_count, hard_count, last_listened_at, sort_order, created_at, updated_at)
-           VALUES (?, ?, 'chunk', ?, 'new', 0, 0, 0, NULL, ?, ?, ?)`,
-          [id, source.collectionId, JSON.stringify(normalized), idx, now, now],
+           VALUES (?, ?, 'chunk', ?, ?, ?, 0, 0, NULL, ?, ?, ?)`,
+          [id, source.collectionId, JSON.stringify(normalized), masteryStatus, isStarred, idx, now, now],
         );
       });
     });
@@ -515,6 +523,64 @@ export class MediaRepository {
     });
 
     return this.getChunk(a.id)!;
+  }
+
+  splitSentence(
+    itemId: string,
+    leftText: string,
+    rightText: string,
+    splitMs: number,
+  ): [ChunkStudyItem, ChunkStudyItem] {
+    const existing = this.getChunk(itemId);
+    if (!existing) throw new Error('找不到要拆分的句子');
+
+    const safeSplitMs = Math.max(
+      existing.payload.startMs + 150,
+      Math.min(existing.payload.endMs - 150, Math.round(splitMs)),
+    );
+    const now = Date.now();
+    const rightId = `chunk-${crypto.randomUUID().slice(0, 10)}`;
+
+    const leftPayload: ChunkItemPayload = {
+      ...existing.payload,
+      endMs: safeSplitMs,
+      transcript: leftText.trim(),
+    };
+    const rightPayload: ChunkItemPayload = {
+      mediaSourceId: existing.payload.mediaSourceId,
+      startMs: safeSplitMs,
+      endMs: Math.max(safeSplitMs + 200, existing.payload.endMs),
+      transcript: rightText.trim(),
+      translationZh: undefined,
+      linkingNotes: [],
+      tags: [...existing.payload.tags],
+    };
+
+    this.db.transaction(() => {
+      this.db.run('UPDATE study_items SET payload_json = ?, updated_at = ? WHERE id = ?', [
+        JSON.stringify(leftPayload),
+        now,
+        existing.id,
+      ]);
+      this.db.run(
+        `INSERT INTO study_items
+          (id, collection_id, item_type, payload_json, mastery_status, is_starred, listen_count, hard_count, last_listened_at, sort_order, created_at, updated_at)
+         VALUES (?, ?, 'chunk', ?, ?, ?, 0, 0, NULL, ?, ?, ?)`,
+        [
+          rightId,
+          existing.collectionId,
+          JSON.stringify(rightPayload),
+          existing.masteryStatus,
+          existing.isStarred ? 1 : 0,
+          existing.sortOrder + 1,
+          now,
+          now,
+        ],
+      );
+      this.resortCollectionChunks(existing.collectionId);
+    });
+
+    return [this.getChunk(existing.id)!, this.getChunk(rightId)!];
   }
 
   batchApplyEnhancements(

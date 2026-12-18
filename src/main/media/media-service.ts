@@ -15,6 +15,8 @@ import type {
   MediaSource,
   MediaStorageStats,
   MediaTaskProgress,
+  ResegmentMediaResult,
+  SegmentationGranularity,
   SetStorageDirResult,
   TranscribeMediaRequest,
   WhisperModelId,
@@ -22,10 +24,14 @@ import type {
   WordContextLookupResult,
 } from '@shared/models/media';
 import {
+  computeSplitSentence,
   cuesToChunkPayloads,
   exportChunksToSrt,
-  mergeCuesIntoSentences,
   parseSrtOrVtt,
+  resegmentCues,
+  segmentTimedWords,
+  type RawSubtitleCue,
+  type TimedWord,
 } from '@shared/engine/subtitle-parser';
 import { extractVideoUrlFromInput } from '@shared/engine/video-url-parser';
 import type { MediaRepository } from '../storage/repositories/media-repo';
@@ -390,6 +396,39 @@ export class MediaService {
     return source;
   }
 
+  private getWordsCachePath(mediaSourceId: string, audioPath?: string): string {
+    if (audioPath) {
+      const sibling = path.join(path.dirname(audioPath), `${mediaSourceId}.words.json`);
+      if (fs.existsSync(sibling)) return sibling;
+    }
+    const active = path.join(this.getActiveAudioCacheDir(), `${mediaSourceId}.words.json`);
+    if (fs.existsSync(active)) return active;
+    const legacy = path.join(this.legacyAudioCacheDir, `${mediaSourceId}.words.json`);
+    if (fs.existsSync(legacy)) return legacy;
+    return active;
+  }
+
+  private saveWordsCache(mediaSourceId: string, words: TimedWord[]): void {
+    if (words.length === 0) return;
+    try {
+      const target = path.join(this.getActiveAudioCacheDir(), `${mediaSourceId}.words.json`);
+      fs.writeFileSync(target, JSON.stringify(words), 'utf8');
+    } catch (err) {
+      console.warn(`[MediaService] Failed to cache word timings for ${mediaSourceId}:`, (err as Error).message);
+    }
+  }
+
+  private loadWordsCache(mediaSourceId: string, audioPath?: string): TimedWord[] | null {
+    const cachePath = this.getWordsCachePath(mediaSourceId, audioPath);
+    if (!fs.existsSync(cachePath)) return null;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+      return Array.isArray(parsed) && parsed.length > 0 ? (parsed as TimedWord[]) : null;
+    } catch {
+      return null;
+    }
+  }
+
   async deleteMedia(id: string, deleteLocalFile = true): Promise<DeleteMediaResult> {
     const removed = this.mediaRepo.deleteSource(id);
     const deletedFiles: string[] = [];
@@ -432,9 +471,13 @@ export class MediaService {
       }
     };
 
-    // Always remove internal extracted audio, cover thumbnail, and managed subtitles
+    // Always remove internal extracted audio, word-timing cache, cover thumbnail, and managed subtitles
     if (removed.audioPath && this.isManagedAudioPath(removed.audioPath)) {
       await removeFile(removed.audioPath, false);
+    }
+    const wordsCache = this.getWordsCachePath(removed.id, removed.audioPath);
+    if (fs.existsSync(wordsCache)) {
+      await removeFile(wordsCache, false);
     }
     if (removed.thumbnailPath && this.isManagedThumbPath(removed.thumbnailPath)) {
       await removeFile(removed.thumbnailPath, false);
@@ -524,7 +567,7 @@ export class MediaService {
           }
         }
 
-        // Migrate managed audio cache
+        // Migrate managed audio cache (and companion word-timing cache if present)
         if (
           src.audioPath &&
           fs.existsSync(src.audioPath) &&
@@ -534,10 +577,14 @@ export class MediaService {
           const dest = path.join(targetAudioDir, path.basename(src.audioPath));
           try {
             const audioWasPrimary = src.filePath === src.audioPath;
+            const prevWordsCache = path.join(path.dirname(src.audioPath), `${src.id}.words.json`);
             moveFileSafely(src.audioPath, dest);
             patch.audioPath = dest;
             if (audioWasPrimary) patch.filePath = dest;
             migratedFiles += 1;
+            if (fs.existsSync(prevWordsCache)) {
+              moveFileSafely(prevWordsCache, path.join(targetAudioDir, `${src.id}.words.json`));
+            }
           } catch (err) {
             console.warn(`[MediaService] Skip migrating audio ${src.audioPath}:`, (err as Error).message);
           }
@@ -865,8 +912,10 @@ export class MediaService {
       throw new Error('未能从字幕文件中解析出有效时间轴，请检查是否为标准 SRT 或 VTT 格式');
     }
 
-    const shouldMerge = req.autoMergeSentences ?? this.settingsRepo.get().media.whisper.autoMergeSentences;
-    const finalCues = shouldMerge ? mergeCuesIntoSentences(parsedCues) : parsedCues;
+    const whisperCfg = this.settingsRepo.get().media.whisper;
+    const shouldMerge = req.autoMergeSentences ?? whisperCfg.autoMergeSentences;
+    const granularity = whisperCfg.segmentationGranularity ?? 'standard';
+    const finalCues = shouldMerge ? resegmentCues(parsedCues, granularity) : parsedCues;
     const payloads = cuesToChunkPayloads(existing.id, finalCues);
 
     this.mediaRepo.replaceSentences(existing.id, payloads);
@@ -916,6 +965,108 @@ export class MediaService {
 
   mergeSentences(firstItemId: string, secondItemId: string): ChunkStudyItem {
     return this.mediaRepo.mergeSentences(firstItemId, secondItemId);
+  }
+
+  splitSentence(itemId: string, splitWordIndex: number): [ChunkStudyItem, ChunkStudyItem] {
+    const existing = this.mediaRepo.getChunk(itemId);
+    if (!existing) throw new Error('找不到要拆分的句子');
+    const source = this.mediaRepo.getSource(existing.payload.mediaSourceId);
+    const cachedWords = this.loadWordsCache(existing.payload.mediaSourceId, source?.audioPath) ?? undefined;
+    const { leftText, rightText, splitMs } = computeSplitSentence(
+      existing.payload.transcript,
+      existing.payload.startMs,
+      existing.payload.endMs,
+      splitWordIndex,
+      cachedWords,
+    );
+    return this.mediaRepo.splitSentence(itemId, leftText, rightText, splitMs);
+  }
+
+  /**
+   * Instantly (<100ms) re-segment an already-transcribed media source into the chosen
+   * granularity ('fine' | 'standard' | 'chunk') using cached word-level timestamps when
+   * available, or re-grouping existing sentence cues otherwise. Preserves translations,
+   * linking notes, stars, and mastery for unchanged sentences.
+   */
+  resegmentMedia(
+    mediaSourceId: string,
+    granularity: SegmentationGranularity,
+  ): ResegmentMediaResult {
+    const source = this.mediaRepo.getSource(mediaSourceId);
+    if (!source) throw new Error('找不到对应视频记录');
+
+    const existingItems = this.mediaRepo.listSentences(mediaSourceId, 'all');
+    const cachedWords = this.loadWordsCache(mediaSourceId, source.audioPath);
+
+    let nextCues: RawSubtitleCue[];
+    let usedWordCache = false;
+    if (cachedWords && cachedWords.length > 0) {
+      nextCues = segmentTimedWords(cachedWords, granularity);
+      usedWordCache = true;
+    } else {
+      if (existingItems.length === 0) {
+        throw new Error('该视频暂无字幕句子，请先点击「本地 Whisper 识别」或「导入字幕」');
+      }
+      const existingCues: RawSubtitleCue[] = existingItems.map((item) => ({
+        startMs: item.payload.startMs,
+        endMs: item.payload.endMs,
+        text: item.payload.transcript,
+      }));
+      nextCues = resegmentCues(existingCues, granularity);
+    }
+
+    // Preserve translations, linking notes, stars, and mastery for sentences whose text didn't change
+    const prevPayloadByKey = new Map<
+      string,
+      { translationZh?: string; linkingNotes: string[]; tags: string[] }
+    >();
+    const prevMetaByKey = new Map<string, { masteryStatus: string; isStarred: boolean }>();
+    for (const item of existingItems) {
+      const key = item.payload.transcript.trim().toLowerCase();
+      if (!key) continue;
+      prevPayloadByKey.set(key, {
+        translationZh: item.payload.translationZh,
+        linkingNotes: item.payload.linkingNotes,
+        tags: item.payload.tags,
+      });
+      prevMetaByKey.set(key, {
+        masteryStatus: item.masteryStatus,
+        isStarred: item.isStarred,
+      });
+    }
+
+    const payloads = cuesToChunkPayloads(mediaSourceId, nextCues).map((p) => {
+      const prev = prevPayloadByKey.get(p.transcript.trim().toLowerCase());
+      if (!prev) return p;
+      return {
+        ...p,
+        translationZh: prev.translationZh,
+        linkingNotes: prev.linkingNotes,
+        tags: prev.tags,
+      };
+    });
+
+    this.mediaRepo.replaceSentences(mediaSourceId, payloads, prevMetaByKey);
+
+    // Persist chosen granularity as the new default preference
+    const curSettings = this.settingsRepo.get();
+    this.settingsRepo.update({
+      media: {
+        ...curSettings.media,
+        whisper: {
+          ...curSettings.media.whisper,
+          segmentationGranularity: granularity,
+        },
+      },
+    });
+
+    const updated = this.getSource(mediaSourceId)!;
+    return {
+      source: updated,
+      sentenceCount: payloads.length,
+      granularity,
+      usedWordCache,
+    };
   }
 
   getWhisperStatus(): WhisperRuntimeStatus {
@@ -988,7 +1139,7 @@ export class MediaService {
 
           await this.extractor.extractWhisperWav(source.filePath, wavPath, audioPath);
 
-          const rawCues = await this.whisper.transcribeWav(
+          const { cues: rawCues, words } = await this.whisper.transcribeWavDetailed(
             wavPath,
             source.id,
             {
@@ -999,11 +1150,23 @@ export class MediaService {
             this.onProgress,
           );
 
-          if (rawCues.length === 0) {
+          if (rawCues.length === 0 && words.length === 0) {
             throw new Error('本地 Whisper 未识别到有效语音内容，请确认视频包含清晰人声');
           }
 
-          const finalCues = autoMerge ? mergeCuesIntoSentences(rawCues) : rawCues;
+          if (words.length > 0) {
+            this.saveWordsCache(source.id, words);
+          }
+
+          const granularity = req.granularity ?? settings.whisper.segmentationGranularity ?? 'standard';
+          const finalCues =
+            words.length > 0
+              ? autoMerge
+                ? segmentTimedWords(words, granularity)
+                : rawCues
+              : autoMerge
+                ? resegmentCues(rawCues, granularity)
+                : rawCues;
           const payloads = cuesToChunkPayloads(source.id, finalCues);
           this.mediaRepo.replaceSentences(source.id, payloads);
 

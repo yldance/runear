@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
+  computeSplitSentence,
   cuesToChunkPayloads,
   exportChunksToSrt,
   formatMsDisplay,
   mergeCuesIntoSentences,
+  mergeShortSentences,
   parseSrtOrVtt,
   parseWhisperJson,
+  resegmentCues,
+  segmentTimedWords,
 } from '../src/shared/engine/subtitle-parser';
 
 describe('subtitle-parser', () => {
@@ -184,6 +188,78 @@ Second sentence after an hour.
     expect(sentences[1].startMs).toBeGreaterThan(9500);
     expect(sentences[1].endMs).toBeLessThan(12800);
     expect(sentences[2].startMs).toBeGreaterThan(12500);
+  });
+
+  it('merges overly short sentences according to fine / standard / chunk granularity while respecting pauses', () => {
+    const cues = [
+      { startMs: 0, endMs: 600, text: 'Yeah.' },
+      { startMs: 700, endMs: 1800, text: 'Look at this.' },
+      { startMs: 2000, endMs: 5200, text: 'A giant sea lion is sleeping right on the wooden bench.' },
+      // 1.5s topic pause -> must NOT merge across pause
+      { startMs: 6700, endMs: 7900, text: 'Pretty cool.' },
+      { startMs: 8100, endMs: 11200, text: 'Let us walk down to the harbor and see the boats.' },
+    ];
+
+    const fine = mergeShortSentences(cues, 'fine');
+    expect(fine.map((c) => c.text)).toEqual([
+      'Yeah. Look at this.',
+      'A giant sea lion is sleeping right on the wooden bench.',
+      'Pretty cool. Let us walk down to the harbor and see the boats.',
+    ]);
+
+    const standard = resegmentCues(cues, 'standard');
+    expect(standard).toHaveLength(2);
+    expect(standard[0].text).toBe(
+      'Yeah. Look at this. A giant sea lion is sleeping right on the wooden bench.',
+    );
+    expect(standard[1].text).toBe(
+      'Pretty cool. Let us walk down to the harbor and see the boats.',
+    );
+
+    // Chunk mode groups longer stretches while still honoring >= 1.2s speaker/topic pause
+    const words = [
+      { text: 'First', startMs: 0, endMs: 500 },
+      { text: 'short', startMs: 500, endMs: 1000 },
+      { text: 'sentence.', startMs: 1000, endMs: 1800 },
+      { text: 'Second', startMs: 2100, endMs: 2600 },
+      { text: 'medium', startMs: 2600, endMs: 3200 },
+      { text: 'listening', startMs: 3200, endMs: 4000 },
+      { text: 'line.', startMs: 4000, endMs: 4800 },
+      { text: 'Third', startMs: 5100, endMs: 5700 },
+      { text: 'related', startMs: 5700, endMs: 6400 },
+      { text: 'thought', startMs: 6400, endMs: 7100 },
+      { text: 'here.', startMs: 7100, endMs: 7900 },
+    ];
+    const chunked = segmentTimedWords(words, 'chunk');
+    expect(chunked).toHaveLength(1);
+    expect(chunked[0].text).toBe('First short sentence. Second medium listening line. Third related thought here.');
+  });
+
+  it('computes split sentence timestamp accurately using cached words and proportional fallback', () => {
+    const cachedWords = [
+      { text: 'Welcome', startMs: 100, endMs: 500 },
+      { text: 'back.', startMs: 500, endMs: 900 },
+      { text: 'Today', startMs: 1500, endMs: 1900 },
+      { text: 'we', startMs: 1900, endMs: 2100 },
+      { text: 'learn.', startMs: 2100, endMs: 2600 },
+    ];
+
+    const exact = computeSplitSentence(
+      'Welcome back. Today we learn.',
+      100,
+      2600,
+      2,
+      cachedWords,
+    );
+    expect(exact.leftText).toBe('Welcome back.');
+    expect(exact.rightText).toBe('Today we learn.');
+    expect(exact.splitMs).toBe(1200); // midpoint of 900ms and 1500ms
+
+    const fallback = computeSplitSentence('Hello world how are you', 1000, 5000, 2);
+    expect(fallback.leftText).toBe('Hello world');
+    expect(fallback.rightText).toBe('how are you');
+    expect(fallback.splitMs).toBeGreaterThan(2000);
+    expect(fallback.splitMs).toBeLessThan(3800);
   });
 
   it('exports chunks to valid SRT and formats timestamps cleanly', () => {

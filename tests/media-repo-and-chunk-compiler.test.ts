@@ -313,4 +313,75 @@ describe('MediaRepository and Chunk Script Compiler', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('resegments media instantaneously using cached word timings and supports manual splitSentence', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'runear-reseg-test-'));
+    const db = await LocalDatabase.open(null);
+    seedDatabaseIfEmpty(db);
+
+    try {
+      const mediaRepo = new MediaRepository(db);
+      const settingsRepo = new SettingsRepository(db);
+      const mediaService = new MediaService(mediaRepo, settingsRepo, tmpDir, () => {});
+
+      const audioDir = path.join(tmpDir, 'media-library', 'audio');
+      fs.mkdirSync(audioDir, { recursive: true });
+      const fakeAudio = path.join(audioDir, 'media-reseg.m4a');
+      fs.writeFileSync(fakeAudio, Buffer.alloc(1024, 1));
+
+      const wordsCache = path.join(audioDir, 'media-reseg.words.json');
+      fs.writeFileSync(
+        wordsCache,
+        JSON.stringify([
+          { text: 'Yeah.', startMs: 0, endMs: 500 },
+          { text: 'Look', startMs: 650, endMs: 900 },
+          { text: 'at', startMs: 900, endMs: 1100 },
+          { text: 'this.', startMs: 1100, endMs: 1500 },
+          { text: 'This', startMs: 1700, endMs: 2000 },
+          { text: 'is', startMs: 2000, endMs: 2200 },
+          { text: 'a', startMs: 2200, endMs: 2350 },
+          { text: 'really', startMs: 2350, endMs: 2800 },
+          { text: 'beautiful', startMs: 2800, endMs: 3400 },
+          { text: 'nature', startMs: 3400, endMs: 3900 },
+          { text: 'walk.', startMs: 3900, endMs: 4400 },
+          { text: 'Let', startMs: 5800, endMs: 6100 },
+          { text: 'us', startMs: 6100, endMs: 6300 },
+          { text: 'keep', startMs: 6300, endMs: 6700 },
+          { text: 'going', startMs: 6700, endMs: 7200 },
+          { text: 'together.', startMs: 7200, endMs: 7900 },
+        ]),
+      );
+
+      const src = mediaRepo.createSource({
+        id: 'media-reseg',
+        title: 'Nature Walk',
+        filePath: fakeAudio,
+        audioPath: fakeAudio,
+        mediaType: 'audio',
+        durationMs: 8000,
+      });
+
+      // Switch to fine -> keeps short pair separate from full sentence
+      const fineRes = mediaService.resegmentMedia(src.id, 'fine');
+      expect(fineRes.usedWordCache).toBe(true);
+      expect(fineRes.sentenceCount).toBe(3);
+
+      // Switch to standard -> merges "Yeah. Look at this." into the following sentence (< 8.5s)
+      const stdRes = mediaService.resegmentMedia(src.id, 'standard');
+      expect(stdRes.usedWordCache).toBe(true);
+      expect(stdRes.sentenceCount).toBe(2);
+
+      // Manually split sentence #1 at word index 4 ("Yeah. Look at this." | "This is a really...")
+      const sentences = mediaService.listSentences(src.id);
+      const [left, right] = mediaService.splitSentence(sentences[0].id, 4);
+      expect(left.payload.transcript).toBe('Yeah. Look at this.');
+      expect(right.payload.transcript).toBe('This is a really beautiful nature walk.');
+      expect(left.payload.endMs).toBe(right.payload.startMs);
+      expect(left.payload.endMs).toBe(1600); // exact midpoint between 1500ms and 1700ms!
+      expect(mediaService.listSentences(src.id)).toHaveLength(3);
+    } finally {
+      db.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

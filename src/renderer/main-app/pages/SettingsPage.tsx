@@ -28,11 +28,13 @@ import {
   type VoiceProfile,
 } from '@shared/models/settings';
 import {
+  SEGMENTATION_GRANULARITY_OPTIONS,
   WHISPER_MODELS,
   type CookieBrowser,
   type DownloaderRuntimeStatus,
   type MediaStorageStats,
   type MediaTaskProgress,
+  type SegmentationGranularity,
   type WhisperModelId,
   type WhisperRuntimeStatus,
 } from '@shared/models/media';
@@ -834,8 +836,53 @@ export const SettingsPage: React.FC = () => {
               }
               className="accent-emerald-500"
             />
-            <span>自动智能合句（把零碎短字幕按标点与停顿合并为完整英文句子，精听体验更自然）</span>
+            <span>自动智能断句与短句合并（按标点、停顿与舒适时长自动切句，不再出现碎句或跨句截断）</span>
           </label>
+
+          {/* Default Segmentation Granularity Preset */}
+          <div className="space-y-1.5 pt-1">
+            <div className="text-[11px] text-slate-400">
+              默认精听断句粒度（也可在「视频精听」页面随时 0.1 秒无损切换）
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {SEGMENTATION_GRANULARITY_OPTIONS.map((opt) => {
+                const active =
+                  (settings.media.whisper.segmentationGranularity ?? 'standard') === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() =>
+                      void updateSettings({
+                        media: {
+                          ...settings.media,
+                          whisper: {
+                            ...settings.media.whisper,
+                            segmentationGranularity: opt.id as SegmentationGranularity,
+                          },
+                        },
+                      })
+                    }
+                    className={`text-left p-2.5 rounded-xl border transition ${
+                      active
+                        ? 'bg-emerald-500/14 border-emerald-400/40 text-emerald-100'
+                        : 'bg-white/[0.03] border-white/8 text-slate-300 hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="font-semibold text-[11.5px]">{opt.label}</span>
+                      <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-black/35 text-slate-300">
+                        {opt.durationHint}
+                      </span>
+                    </div>
+                    <p className="text-[10.5px] text-slate-400 mt-1 leading-snug">
+                      {opt.description}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           {/* Offline Models Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">

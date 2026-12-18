@@ -16,6 +16,40 @@ export type TranscriptStatus = 'none' | 'extracting' | 'transcribing' | 'ready' 
 
 export type TranscriptEngine = 'srt' | 'whisper-local' | 'gemini';
 
+export type SegmentationGranularity = 'fine' | 'standard' | 'chunk';
+
+export interface SegmentationGranularityOption {
+  id: SegmentationGranularity;
+  label: string;
+  shortLabel: string;
+  durationHint: string;
+  description: string;
+}
+
+export const SEGMENTATION_GRANULARITY_OPTIONS: SegmentationGranularityOption[] = [
+  {
+    id: 'fine',
+    label: '精细听写',
+    shortLabel: '精细',
+    durationHint: '2–6s',
+    description: '单句精听与逐词听写，仅合并极短口头禅（<1.5秒），方便抠连读与弱读细节',
+  },
+  {
+    id: 'standard',
+    label: '标准精听（推荐）',
+    shortLabel: '标准',
+    durationHint: '3.5–8s',
+    description: '自动合并过短碎句（<2.8秒或<7词），保持 3.5–8 秒最佳听力舒适区',
+  },
+  {
+    id: 'chunk',
+    label: '语块泛听',
+    shortLabel: '语块',
+    durationHint: '6–12s',
+    description: '把相邻 2–3 句合并为完整语块，适合进阶磨耳朵与长句抗压练习',
+  },
+];
+
 export type WhisperModelId = 'tiny.en' | 'base.en' | 'small.en' | 'base';
 
 export interface WhisperModelSpec {
@@ -135,6 +169,13 @@ export interface SetStorageDirResult {
   stats: MediaStorageStats;
 }
 
+export interface ResegmentMediaResult {
+  source: MediaSource;
+  sentenceCount: number;
+  granularity: SegmentationGranularity;
+  usedWordCache: boolean;
+}
+
 export interface WhisperRuntimeStatus {
   binaryFound: boolean;
   binaryPath: string | null;
@@ -210,6 +251,7 @@ export interface TranscribeMediaRequest {
   model?: WhisperModelId;
   language?: string;
   autoMergeSentences?: boolean;
+  granularity?: SegmentationGranularity;
 }
 
 export interface WordContextLookupResult {

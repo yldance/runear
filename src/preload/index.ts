@@ -145,6 +145,10 @@ const api: ElsApi = {
     deleteSentence: (itemId) => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_DELETE_SENTENCE, itemId),
     mergeSentences: (firstItemId, secondItemId) =>
       ipcRenderer.invoke(IPC_CHANNELS.MEDIA_MERGE_SENTENCES, firstItemId, secondItemId),
+    splitSentence: (itemId, splitWordIndex) =>
+      ipcRenderer.invoke(IPC_CHANNELS.MEDIA_SPLIT_SENTENCE, itemId, splitWordIndex),
+    resegmentMedia: (mediaSourceId, granularity) =>
+      ipcRenderer.invoke(IPC_CHANNELS.MEDIA_RESEGMENT, mediaSourceId, granularity),
     transcribe: (req) => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_TRANSCRIBE, req),
     enhanceWithGemini: (mediaSourceId, onlyMissing = false) =>
       ipcRenderer.invoke(IPC_CHANNELS.MEDIA_ENHANCE_GEMINI, mediaSourceId, onlyMissing),

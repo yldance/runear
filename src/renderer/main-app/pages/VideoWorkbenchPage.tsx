@@ -54,6 +54,7 @@ import type {
 import type { SessionFilter } from '@shared/models/session';
 import type { AppSettings } from '@shared/models/settings';
 import {
+  SEGMENTATION_GRANULARITY_OPTIONS,
   WHISPER_MODELS,
   type CookieBrowser,
   type DownloaderRuntimeStatus,
@@ -61,6 +62,7 @@ import {
   type MediaSourcePlatform,
   type MediaStorageStats,
   type MediaTaskProgress,
+  type SegmentationGranularity,
   type WhisperModelId,
   type WhisperRuntimeStatus,
 } from '@shared/models/media';
@@ -214,6 +216,11 @@ export const VideoWorkbenchPage: React.FC<VideoWorkbenchPageProps> = ({ onGoToSe
     linkingNotesText: string;
     startMs: number;
     endMs: number;
+  } | null>(null);
+  const [splittingSentence, setSplittingSentence] = useState<{
+    item: ChunkStudyItem;
+    words: string[];
+    splitIndex: number;
   } | null>(null);
   const [wordPopup, setWordPopup] = useState<WordPopupState | null>(null);
 
@@ -515,7 +522,7 @@ export const VideoWorkbenchPage: React.FC<VideoWorkbenchPageProps> = ({ onGoToSe
       ) {
         return;
       }
-      if (editingSentence || whisperSetupOpen || urlImportOpen || viewMode === 'library') return;
+      if (editingSentence || splittingSentence || whisperSetupOpen || urlImportOpen || viewMode === 'library') return;
       if (!selectedSource) return;
 
       if (e.code === 'Space') {
@@ -865,6 +872,85 @@ export const VideoWorkbenchPage: React.FC<VideoWorkbenchPageProps> = ({ onGoToSe
     await refreshSources(selectedSource.id);
     setActiveSentenceId(merged.id);
     showToast('ok', '已合并为完整一句');
+  };
+
+  const openSplitSentenceModal = (item: ChunkStudyItem): void => {
+    const words = item.payload.transcript.trim().split(/\s+/).filter(Boolean);
+    if (words.length < 2) {
+      showToast('error', '该句词数少于 2 个，无法继续拆分');
+      return;
+    }
+    // Pick a smart default split index: prefer sentence/comma punctuation near the middle
+    const mid = Math.floor(words.length / 2);
+    let defaultIdx = Math.max(1, mid);
+    let bestDist = Number.MAX_SAFE_INTEGER;
+    for (let i = 1; i < words.length; i++) {
+      if (/[.?!,;:]/.test(words[i - 1])) {
+        const dist = Math.abs(i - mid);
+        if (dist < bestDist) {
+          bestDist = dist;
+          defaultIdx = i;
+        }
+      }
+    }
+    setSplittingSentence({ item, words, splitIndex: defaultIdx });
+  };
+
+  const handleConfirmSplitSentence = async (): Promise<void> => {
+    if (!splittingSentence || !selectedSource) return;
+    setBusyAction('split-sentence');
+    try {
+      const [left] = await window.elsApi.media.splitSentence(
+        splittingSentence.item.id,
+        splittingSentence.splitIndex,
+      );
+      await refreshSentences(selectedSource.id);
+      await refreshSources(selectedSource.id);
+      setActiveSentenceId(left.id);
+      setSplittingSentence(null);
+      showToast('ok', '已拆分为两句，时间轴已自动对齐');
+    } catch (err) {
+      showToast('error', `拆句失败：${formatIpcError(err)}`);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleChangeGranularity = async (granularity: SegmentationGranularity): Promise<void> => {
+    if (!selectedSource) return;
+    const opt = SEGMENTATION_GRANULARITY_OPTIONS.find((o) => o.id === granularity);
+    // If no sentences yet, just persist preference for the upcoming recognition/import
+    if (sentences.length === 0) {
+      if (settings) {
+        const next = await window.elsApi.settings.update({
+          media: {
+            ...settings.media,
+            whisper: { ...settings.media.whisper, segmentationGranularity: granularity },
+          },
+        });
+        setSettings(next);
+        showToast('ok', `已设为「${opt?.label ?? granularity}」，识别或导入字幕时将自动生效`);
+      }
+      return;
+    }
+
+    setBusyAction('resegment');
+    try {
+      const res = await window.elsApi.media.resegmentMedia(selectedSource.id, granularity);
+      setSettings(await window.elsApi.settings.get());
+      await refreshSources(res.source.id);
+      await refreshSentences(res.source.id);
+      showToast(
+        'ok',
+        res.usedWordCache
+          ? `已秒切为「${opt?.label ?? granularity}」（共 ${res.sentenceCount} 句 · 词级时间轴无损重切）`
+          : `已切换为「${opt?.label ?? granularity}」（共 ${res.sentenceCount} 句；点「重新本地识别」可升级为词级精准时间戳）`,
+      );
+    } catch (err) {
+      showToast('error', `切换断句粒度失败：${formatIpcError(err)}`);
+    } finally {
+      setBusyAction(null);
+    }
   };
 
   const handleDeleteSentence = async (itemId: string): Promise<void> => {
@@ -2323,6 +2409,36 @@ export const VideoWorkbenchPage: React.FC<VideoWorkbenchPageProps> = ({ onGoToSe
                 )}
               </div>
 
+              {/* Granularity Switcher (instant 0.1s re-segmentation) */}
+              <div className="pt-2 border-t border-white/8 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span className="text-slate-400 shrink-0" title="按学习目标随时秒级切换断句长短，自动合并过短碎句">
+                  断句粒度
+                </span>
+                <div className="inline-flex items-center gap-0.5 rounded-xl bg-black/35 border border-white/10 p-0.5">
+                  {SEGMENTATION_GRANULARITY_OPTIONS.map((opt) => {
+                    const active =
+                      (settings?.media.whisper.segmentationGranularity ?? 'standard') === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={() => void handleChangeGranularity(opt.id)}
+                        title={`${opt.label}（${opt.durationHint}）：${opt.description}`}
+                        className={`px-2 py-1 rounded-lg transition disabled:opacity-45 flex items-center gap-1 ${
+                          active
+                            ? 'bg-emerald-500/25 text-emerald-100 border border-emerald-400/35 font-semibold'
+                            : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                        }`}
+                      >
+                        <span>{opt.shortLabel}</span>
+                        <span className="text-[9.5px] font-mono opacity-75">{opt.durationHint}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               {/* Push to Floating Window + Export */}
               {sentences.length > 0 && (
                 <div className="pt-2 border-t border-white/8 flex flex-wrap items-center justify-between gap-2">
@@ -2464,6 +2580,15 @@ export const VideoWorkbenchPage: React.FC<VideoWorkbenchPageProps> = ({ onGoToSe
                           >
                             <Edit3 className="w-3 h-3" />
                           </button>
+                          {item.payload.transcript.trim().split(/\s+/).filter(Boolean).length >= 2 && (
+                            <button
+                              onClick={() => openSplitSentenceModal(item)}
+                              title="把这句拆分为两句"
+                              className="p-1 rounded hover:bg-white/10 text-slate-400 hover:text-emerald-300"
+                            >
+                              <Scissors className="w-3 h-3" />
+                            </button>
+                          )}
                           {fullIdx >= 0 && fullIdx < sentences.length - 1 && (
                             <button
                               onClick={() => void handleMergeWithNext(fullIdx)}
@@ -2528,6 +2653,96 @@ export const VideoWorkbenchPage: React.FC<VideoWorkbenchPageProps> = ({ onGoToSe
                   );
                 })
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Split Sentence Modal */}
+      {splittingSentence && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-xl rounded-2xl bg-[#141822] border border-white/12 p-5 space-y-4 text-xs shadow-2xl">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-bold text-white">
+                <Scissors className="w-4 h-4 text-emerald-300" />
+                手动拆分为两句
+              </div>
+              <button
+                onClick={() => setSplittingSentence(null)}
+                className="p-1 rounded-lg text-slate-400 hover:bg-white/10 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-[11px] text-slate-400">
+              点击下方任意单词，指定「后半句」从哪里开始（时间轴将自动按词级时间戳精准对齐）：
+            </p>
+
+            <div className="flex flex-wrap gap-1.5 rounded-xl bg-black/35 border border-white/10 p-3 max-h-48 overflow-y-auto">
+              {splittingSentence.words.map((word, idx) => {
+                const isSplitPoint = idx === splittingSentence.splitIndex;
+                const isSecondHalf = idx >= splittingSentence.splitIndex;
+                return (
+                  <button
+                    key={`${word}-${idx}`}
+                    type="button"
+                    disabled={idx === 0}
+                    onClick={() =>
+                      setSplittingSentence((prev) => (prev ? { ...prev, splitIndex: idx } : null))
+                    }
+                    className={`px-2 py-1 rounded-lg text-xs transition border ${
+                      isSplitPoint
+                        ? 'bg-emerald-500 text-slate-950 font-bold border-emerald-300 shadow-sm'
+                        : isSecondHalf
+                          ? 'bg-sky-500/15 text-sky-100 border-sky-400/25 hover:bg-sky-500/25'
+                          : idx === 0
+                            ? 'bg-white/6 text-slate-300 border-white/10 cursor-default'
+                            : 'bg-white/6 text-slate-200 border-white/10 hover:bg-white/12'
+                    }`}
+                  >
+                    {isSplitPoint ? `✂ ${word}` : word}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="rounded-xl bg-white/[0.03] border border-white/8 p-3 space-y-1">
+                <div className="text-[10.5px] font-semibold text-indigo-300">前半句</div>
+                <p className="text-slate-100 leading-relaxed">
+                  {splittingSentence.words.slice(0, splittingSentence.splitIndex).join(' ')}
+                </p>
+              </div>
+              <div className="rounded-xl bg-sky-500/[0.06] border border-sky-400/20 p-3 space-y-1">
+                <div className="text-[10.5px] font-semibold text-sky-300">后半句</div>
+                <p className="text-slate-100 leading-relaxed">
+                  {splittingSentence.words.slice(splittingSentence.splitIndex).join(' ')}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setSplittingSentence(null)}
+                className="px-3.5 py-1.5 rounded-xl bg-white/6 hover:bg-white/10 text-slate-300 transition"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() => void handleConfirmSplitSentence()}
+                className="px-4 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-semibold flex items-center gap-1.5 transition"
+              >
+                {busyAction === 'split-sentence' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Scissors className="w-3.5 h-3.5" />
+                )}
+                确认拆成两句
+              </button>
             </div>
           </div>
         </div>

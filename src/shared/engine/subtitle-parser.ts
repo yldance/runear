@@ -1,4 +1,5 @@
 import type { ChunkItemPayload } from '../models/study-item';
+import type { SegmentationGranularity } from '../models/media';
 
 export interface RawSubtitleCue {
   startMs: number;
@@ -6,10 +7,76 @@ export interface RawSubtitleCue {
   text: string;
 }
 
+export interface TimedWord {
+  text: string;
+  startMs: number;
+  endMs: number;
+}
+
 export interface SentenceMergeOptions {
   maxGapMs?: number;
   maxDurationMs?: number;
   maxChars?: number;
+  granularity?: SegmentationGranularity;
+}
+
+export interface GranularityProfile {
+  id: SegmentationGranularity;
+  /** Cues shorter than minDurationMs OR fewer than minWords are eligible to merge with neighbor */
+  minDurationMs: number;
+  minWords: number;
+  /** Max silence gap allowed when merging short adjacent sentences */
+  shortMergeMaxGapMs: number;
+  /** Hard silence threshold that always starts a new sentence */
+  pauseSplitMs: number;
+  /** Run-on unpunctuated speech limits */
+  maxRunonChars: number;
+  maxRunonDurationMs: number;
+  /** Upper bounds for a single card after short-sentence merging */
+  maxMergedDurationMs: number;
+  maxMergedChars: number;
+}
+
+const GRANULARITY_PROFILES: Record<SegmentationGranularity, GranularityProfile> = {
+  fine: {
+    id: 'fine',
+    minDurationMs: 1500,
+    minWords: 4,
+    shortMergeMaxGapMs: 700,
+    pauseSplitMs: 900,
+    maxRunonChars: 105,
+    maxRunonDurationMs: 6500,
+    maxMergedDurationMs: 6500,
+    maxMergedChars: 115,
+  },
+  standard: {
+    id: 'standard',
+    minDurationMs: 2800,
+    minWords: 7,
+    shortMergeMaxGapMs: 850,
+    pauseSplitMs: 1000,
+    maxRunonChars: 132,
+    maxRunonDurationMs: 8500,
+    maxMergedDurationMs: 8500,
+    maxMergedChars: 160,
+  },
+  chunk: {
+    id: 'chunk',
+    minDurationMs: 5500,
+    minWords: 16,
+    shortMergeMaxGapMs: 1150,
+    pauseSplitMs: 1250,
+    maxRunonChars: 225,
+    maxRunonDurationMs: 12_500,
+    maxMergedDurationMs: 12_500,
+    maxMergedChars: 245,
+  },
+};
+
+export function getGranularityProfile(
+  granularity: SegmentationGranularity = 'standard',
+): GranularityProfile {
+  return GRANULARITY_PROFILES[granularity] ?? GRANULARITY_PROFILES.standard;
 }
 
 const TIMESTAMP_RE =
@@ -103,12 +170,6 @@ const CLAUSE_STARTERS = new Set([
   'however',
   'where',
 ]);
-
-interface TimedWord {
-  text: string;
-  startMs: number;
-  endMs: number;
-}
 
 interface WhisperJsonToken {
   text?: string;
@@ -363,12 +424,94 @@ function findBestSoftBreakIndex(words: TimedWord[]): number {
   return maxIdx;
 }
 
-function segmentTimedWordsIntoSentences(words: TimedWord[]): RawSubtitleCue[] {
-  if (words.length === 0) return [];
+function countSpokenWords(text: string): number {
+  const cleaned = text.trim();
+  if (!cleaned) return 0;
+  // Count space-separated English tokens; for CJK text approximate 2 chars per word
+  const asciiWords = cleaned.match(/[A-Za-z0-9]+(?:'[A-Za-z0-9]+)*/g)?.length ?? 0;
+  const cjkChars = cleaned.match(/[\u4e00-\u9fff]/g)?.length ?? 0;
+  return asciiWords + Math.ceil(cjkChars / 2);
+}
 
-  const PAUSE_SPLIT_MS = 1000;
-  const MAX_RUNON_CHARS = 128;
-  const MAX_RUNON_DURATION_MS = 8_500;
+/**
+ * Merge overly short sentences (e.g. "Yeah.", "Look at this.", "Let's go.") with an adjacent
+ * sentence when silence gap is small and the combined card stays inside the target comfort window.
+ */
+export function mergeShortSentences(
+  cues: RawSubtitleCue[],
+  granularity: SegmentationGranularity = 'standard',
+): RawSubtitleCue[] {
+  if (cues.length <= 1) return cues.map((c) => ({ ...c }));
+
+  const profile = getGranularityProfile(granularity);
+  const isTooShort = (cue: RawSubtitleCue): boolean => {
+    const dur = cue.endMs - cue.startMs;
+    const words = countSpokenWords(cue.text);
+    return dur < profile.minDurationMs || words < profile.minWords;
+  };
+
+  const canCombine = (left: RawSubtitleCue, right: RawSubtitleCue): boolean => {
+    if (startsNewSpeakerTurn(right.text)) return false;
+    const gap = right.startMs - left.endMs;
+    if (gap > profile.shortMergeMaxGapMs) return false;
+    const combinedDuration = Math.max(left.endMs, right.endMs) - left.startMs;
+    const combinedChars = left.text.length + 1 + right.text.length;
+    return (
+      combinedDuration <= profile.maxMergedDurationMs &&
+      combinedChars <= profile.maxMergedChars
+    );
+  };
+
+  const combine = (left: RawSubtitleCue, right: RawSubtitleCue): RawSubtitleCue => ({
+    startMs: left.startMs,
+    endMs: Math.max(left.endMs, right.endMs),
+    text: `${left.text} ${right.text}`.replace(/\s+/g, ' ').trim(),
+  });
+
+  const out: RawSubtitleCue[] = [];
+  let i = 0;
+
+  while (i < cues.length) {
+    let cur: RawSubtitleCue = { ...cues[i] };
+    i += 1;
+
+    // 1. If current card is too short, greedily pull forward adjacent cues until comfortable
+    while (isTooShort(cur) && i < cues.length && canCombine(cur, cues[i])) {
+      cur = combine(cur, cues[i]);
+      i += 1;
+    }
+
+    // 2. If still too short (e.g. trailing short sentence at end of clip or before a long sentence),
+    //    try folding backward into the previous card if within bounds
+    if (isTooShort(cur) && out.length > 0 && canCombine(out[out.length - 1], cur)) {
+      out[out.length - 1] = combine(out[out.length - 1], cur);
+    } else {
+      out.push(cur);
+    }
+  }
+
+  return out;
+}
+
+function applyGentleBreathPadding(rawCues: RawSubtitleCue[]): RawSubtitleCue[] {
+  return rawCues.map((cue, idx) => {
+    const prevEnd = idx > 0 ? rawCues[idx - 1].endMs : 0;
+    const nextStart = idx < rawCues.length - 1 ? rawCues[idx + 1].startMs : Number.MAX_SAFE_INTEGER;
+    const paddedStart = Math.max(prevEnd, Math.max(0, cue.startMs - 40));
+    const paddedEnd = Math.min(nextStart, cue.endMs + 60);
+    return {
+      startMs: Math.round(paddedStart),
+      endMs: Math.max(Math.round(paddedStart) + 200, Math.round(paddedEnd)),
+      text: cue.text,
+    };
+  });
+}
+
+function segmentTimedWordsCore(
+  words: TimedWord[],
+  profile: GranularityProfile,
+): RawSubtitleCue[] {
+  if (words.length === 0) return [];
 
   const rawCues: RawSubtitleCue[] = [];
   let buf: TimedWord[] = [];
@@ -389,7 +532,7 @@ function segmentTimedWordsIntoSentences(words: TimedWord[]): RawSubtitleCue[] {
     if (buf.length > 0) {
       const prev = buf[buf.length - 1];
       const gapMs = w.startMs - prev.endMs;
-      if (gapMs >= PAUSE_SPLIT_MS && buf.length >= 3) {
+      if (gapMs >= profile.pauseSplitMs && buf.length >= 3) {
         flushSlice(buf);
         buf = [];
       }
@@ -423,7 +566,10 @@ function segmentTimedWordsIntoSentences(words: TimedWord[]): RawSubtitleCue[] {
     // 3. Soft safety cap for long unpunctuated run-on speech (break at comma/pause/conjunction)
     const curTextLen = buf.reduce((acc, item) => acc + item.text.length + 1, 0);
     const curDurationMs = buf[buf.length - 1].endMs - buf[0].startMs;
-    if (buf.length >= 8 && (curTextLen >= MAX_RUNON_CHARS || curDurationMs >= MAX_RUNON_DURATION_MS)) {
+    if (
+      buf.length >= 8 &&
+      (curTextLen >= profile.maxRunonChars || curDurationMs >= profile.maxRunonDurationMs)
+    ) {
       const splitIdx = findBestSoftBreakIndex(buf);
       if (splitIdx >= 0) {
         flushSlice(buf.slice(0, splitIdx + 1));
@@ -433,27 +579,48 @@ function segmentTimedWordsIntoSentences(words: TimedWord[]): RawSubtitleCue[] {
   }
 
   flushSlice(buf);
+  return rawCues;
+}
 
-  // Add gentle non-overlapping breath padding so A-B loop playback never clips start/end consonants
-  return rawCues.map((cue, idx) => {
-    const prevEnd = idx > 0 ? rawCues[idx - 1].endMs : 0;
-    const nextStart = idx < rawCues.length - 1 ? rawCues[idx + 1].startMs : Number.MAX_SAFE_INTEGER;
-    const paddedStart = Math.max(prevEnd, Math.max(0, cue.startMs - 40));
-    const paddedEnd = Math.min(nextStart, cue.endMs + 60);
-    return {
-      startMs: Math.round(paddedStart),
-      endMs: Math.max(Math.round(paddedStart) + 200, Math.round(paddedEnd)),
-      text: cue.text,
-    };
-  });
+/**
+ * Segment cached word-level timestamps into listening cards for the chosen granularity
+ * (sentence-first splitting + short-sentence auto-merging + non-overlapping breath padding).
+ */
+export function segmentTimedWords(
+  words: TimedWord[],
+  granularity: SegmentationGranularity = 'standard',
+): RawSubtitleCue[] {
+  const profile = getGranularityProfile(granularity);
+  const sentenceCues = segmentTimedWordsCore(words, profile);
+  const balanced = mergeShortSentences(sentenceCues, granularity);
+  return applyGentleBreathPadding(balanced);
+}
+
+/**
+ * Extract word-level timed tokens from whisper.cpp `-ojf` JSON output so they can be
+ * cached on disk for instant (<100ms) re-segmentation across granularity presets.
+ */
+export function extractTimedWordsFromWhisperJson(rawJson: string): TimedWord[] {
+  const parsed = JSON.parse(rawJson) as {
+    transcription?: WhisperJsonEntry[];
+  };
+  const list = parsed.transcription ?? [];
+  const hasTokenTimestamps = list.some(
+    (entry) => Array.isArray(entry.tokens) && entry.tokens.length > 0,
+  );
+  if (!hasTokenTimestamps) return [];
+  return buildWordsFromWhisperEntries(list);
 }
 
 /**
  * Parse whisper.cpp JSON output (`whisper-cli -ojf` token-level or legacy `-oj` segment-level).
- * When full token timestamps are present, re-segments directly into exact sentence-level cues
- * so multi-sentence blocks and mid-sentence breaks ("...You can | see here...") are eliminated.
+ * When `granularity` is supplied, also applies short-sentence merging for that preset;
+ * when omitted, produces pure sentence-level cues directly from token timestamps.
  */
-export function parseWhisperJson(rawJson: string): RawSubtitleCue[] {
+export function parseWhisperJson(
+  rawJson: string,
+  granularity?: SegmentationGranularity,
+): RawSubtitleCue[] {
   const parsed = JSON.parse(rawJson) as {
     transcription?: WhisperJsonEntry[];
   };
@@ -466,7 +633,11 @@ export function parseWhisperJson(rawJson: string): RawSubtitleCue[] {
   if (hasTokenTimestamps) {
     const words = buildWordsFromWhisperEntries(list);
     if (words.length > 0) {
-      return segmentTimedWordsIntoSentences(words);
+      if (granularity) {
+        return segmentTimedWords(words, granularity);
+      }
+      const core = segmentTimedWordsCore(words, getGranularityProfile('standard'));
+      return applyGentleBreathPadding(core);
     }
   }
 
@@ -493,7 +664,8 @@ export function parseWhisperJson(rawJson: string): RawSubtitleCue[] {
     cues.push({ startMs: Math.max(0, Math.round(startMs)), endMs: Math.round(endMs), text });
   }
 
-  return cues.sort((a, b) => a.startMs - b.startMs);
+  const sorted = cues.sort((a, b) => a.startMs - b.startMs);
+  return granularity ? resegmentCues(sorted, granularity) : sorted;
 }
 
 /**
@@ -507,9 +679,10 @@ export function mergeCuesIntoSentences(
 ): RawSubtitleCue[] {
   if (cues.length === 0) return [];
 
-  const maxGapMs = options?.maxGapMs ?? 750;
-  const maxDurationMs = options?.maxDurationMs ?? 9_500;
-  const maxChars = options?.maxChars ?? 155;
+  const profile = options?.granularity ? getGranularityProfile(options.granularity) : null;
+  const maxGapMs = options?.maxGapMs ?? (profile ? profile.shortMergeMaxGapMs : 750);
+  const maxDurationMs = options?.maxDurationMs ?? (profile ? profile.maxMergedDurationMs : 9_500);
+  const maxChars = options?.maxChars ?? (profile ? profile.maxMergedChars : 155);
 
   // Step 1: Split any multi-sentence cues so dangling tail fragments ("...You can")
   // are separated from earlier complete sentences and can cleanly merge forward.
@@ -558,7 +731,91 @@ export function mergeCuesIntoSentences(
   }
 
   merged.push(current);
-  return merged;
+  return options?.granularity ? mergeShortSentences(merged, options.granularity) : merged;
+}
+
+/**
+ * Re-segment any existing cue list (e.g. SRT/VTT or previously saved sentences)
+ * to match a chosen granularity preset.
+ */
+export function resegmentCues(
+  cues: RawSubtitleCue[],
+  granularity: SegmentationGranularity = 'standard',
+): RawSubtitleCue[] {
+  return mergeCuesIntoSentences(cues, { granularity });
+}
+
+/**
+ * Compute exact left/right text and split timestamp when manually splitting a sentence
+ * at `splitWordIndex` (1 <= splitWordIndex < words.length). Uses cached word-level
+ * timestamps when available, falling back to proportional spoken-weight interpolation.
+ */
+export function computeSplitSentence(
+  transcript: string,
+  startMs: number,
+  endMs: number,
+  splitWordIndex: number,
+  cachedWords?: TimedWord[],
+): { leftText: string; rightText: string; splitMs: number } {
+  const words = transcript.trim().split(/\s+/).filter(Boolean);
+  if (words.length < 2) {
+    throw new Error('该句字数不足 2 个词，无法继续拆分');
+  }
+  const safeIdx = Math.max(1, Math.min(words.length - 1, Math.floor(splitWordIndex)));
+  const leftText = words.slice(0, safeIdx).join(' ');
+  const rightText = words.slice(safeIdx).join(' ');
+
+  const minSplit = Math.min(endMs - 150, startMs + 200);
+  const maxSplit = Math.max(minSplit, endMs - 200);
+
+  // Try exact acoustic timestamp alignment from cached Whisper word timings
+  if (cachedWords && cachedWords.length > 0) {
+    const windowWords = cachedWords.filter(
+      (w) => w.endMs >= startMs - 150 && w.startMs <= endMs + 150,
+    );
+    if (windowWords.length >= 2) {
+      const normalizedLeftLast = words[safeIdx - 1].replace(/[^a-z0-9]/gi, '').toLowerCase();
+      const normalizedRightFirst = words[safeIdx].replace(/[^a-z0-9]/gi, '').toLowerCase();
+
+      // Look for exact word-pair match near proportional index
+      const approxPos = Math.round((safeIdx / words.length) * windowWords.length);
+      let matchedIdx = -1;
+      let bestDist = Number.MAX_SAFE_INTEGER;
+      for (let i = 1; i < windowWords.length; i++) {
+        const wPrev = windowWords[i - 1].text.replace(/[^a-z0-9]/gi, '').toLowerCase();
+        const wCur = windowWords[i].text.replace(/[^a-z0-9]/gi, '').toLowerCase();
+        if (wPrev === normalizedLeftLast && wCur === normalizedRightFirst) {
+          const dist = Math.abs(i - approxPos);
+          if (dist < bestDist) {
+            bestDist = dist;
+            matchedIdx = i;
+          }
+        }
+      }
+
+      if (matchedIdx > 0) {
+        const boundaryMs = Math.round(
+          (windowWords[matchedIdx - 1].endMs + windowWords[matchedIdx].startMs) / 2,
+        );
+        if (boundaryMs > startMs + 120 && boundaryMs < endMs - 120) {
+          return {
+            leftText,
+            rightText,
+            splitMs: Math.max(minSplit, Math.min(maxSplit, boundaryMs)),
+          };
+        }
+      }
+    }
+  }
+
+  // Fallback: proportional spoken-character weight split
+  const leftWeight = spokenWeight(leftText);
+  const rightWeight = spokenWeight(rightText);
+  const ratio = leftWeight / Math.max(1, leftWeight + rightWeight);
+  const rawSplit = Math.round(startMs + (endMs - startMs) * ratio);
+  const splitMs = Math.max(minSplit, Math.min(maxSplit, rawSplit));
+
+  return { leftText, rightText, splitMs };
 }
 
 export function cuesToChunkPayloads(

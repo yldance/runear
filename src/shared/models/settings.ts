@@ -1,5 +1,5 @@
 import type { ListeningSessionConfig } from './session';
-import type { CookieBrowser, WhisperModelId } from './media';
+import type { CookieBrowser, SegmentationGranularity, WhisperModelId } from './media';
 
 export type FloatingMode = 'pill' | 'card';
 
@@ -67,6 +67,7 @@ export interface WhisperConfig {
   customBinaryPath: string;
   language: string;
   autoMergeSentences: boolean;
+  segmentationGranularity: SegmentationGranularity;
 }
 
 export interface DownloaderConfig {
@@ -363,6 +364,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
       customBinaryPath: '',
       language: 'en',
       autoMergeSentences: true,
+      segmentationGranularity: 'standard',
     },
     gemini: {
       apiKey: '',

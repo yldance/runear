@@ -15,6 +15,7 @@ import type {
   ImportMediaFromUrlRequest,
   ImportMediaRequest,
   ImportSubtitleRequest,
+  SegmentationGranularity,
   TranscribeMediaRequest,
   WhisperModelId,
 } from '@shared/models/media';
@@ -575,6 +576,16 @@ async function bootstrap(): Promise<void> {
     IPC_CHANNELS.MEDIA_MERGE_SENTENCES,
     (_e, firstItemId: string, secondItemId: string) =>
       mediaService.mergeSentences(firstItemId, secondItemId),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.MEDIA_SPLIT_SENTENCE,
+    (_e, itemId: string, splitWordIndex: number) =>
+      mediaService.splitSentence(itemId, splitWordIndex),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.MEDIA_RESEGMENT,
+    (_e, mediaSourceId: string, granularity: SegmentationGranularity) =>
+      mediaService.resegmentMedia(mediaSourceId, granularity),
   );
   ipcMain.handle(IPC_CHANNELS.MEDIA_TRANSCRIBE, (_e, req: TranscribeMediaRequest) =>
     mediaService.transcribe(req),

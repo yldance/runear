@@ -30,6 +30,8 @@ import type {
   MediaSource,
   MediaStorageStats,
   MediaTaskProgress,
+  ResegmentMediaResult,
+  SegmentationGranularity,
   SetStorageDirResult,
   TranscribeMediaRequest,
   WhisperModelId,
@@ -132,6 +134,8 @@ export const IPC_CHANNELS = {
   MEDIA_UPDATE_SENTENCE: 'media:update-sentence',
   MEDIA_DELETE_SENTENCE: 'media:delete-sentence',
   MEDIA_MERGE_SENTENCES: 'media:merge-sentences',
+  MEDIA_SPLIT_SENTENCE: 'media:split-sentence',
+  MEDIA_RESEGMENT: 'media:resegment',
   MEDIA_TRANSCRIBE: 'media:transcribe',
   MEDIA_ENHANCE_GEMINI: 'media:enhance-gemini',
   MEDIA_TEST_GEMINI: 'media:test-gemini',
@@ -297,6 +301,11 @@ export interface ElsApi {
     updateSentence: (itemId: string, patch: Partial<ChunkItemPayload>) => Promise<ChunkStudyItem>;
     deleteSentence: (itemId: string) => Promise<void>;
     mergeSentences: (firstItemId: string, secondItemId: string) => Promise<ChunkStudyItem>;
+    splitSentence: (itemId: string, splitWordIndex: number) => Promise<[ChunkStudyItem, ChunkStudyItem]>;
+    resegmentMedia: (
+      mediaSourceId: string,
+      granularity: SegmentationGranularity,
+    ) => Promise<ResegmentMediaResult>;
     transcribe: (req: TranscribeMediaRequest) => Promise<{ source: MediaSource; sentenceCount: number }>;
     enhanceWithGemini: (mediaSourceId: string, onlyMissing?: boolean) => Promise<{ updatedCount: number; totalCount: number }>;
     testGeminiConnection: () => Promise<{ ok: boolean; message: string }>;

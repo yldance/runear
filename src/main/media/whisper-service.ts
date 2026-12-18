@@ -10,7 +10,12 @@ import {
   type WhisperModelId,
   type WhisperRuntimeStatus,
 } from '@shared/models/media';
-import { parseWhisperJson, type RawSubtitleCue } from '@shared/engine/subtitle-parser';
+import {
+  extractTimedWordsFromWhisperJson,
+  parseWhisperJson,
+  type RawSubtitleCue,
+  type TimedWord,
+} from '@shared/engine/subtitle-parser';
 import { findExecutable, findFfmpegPath, findSwiftPath } from './audio-extractor';
 
 export interface WhisperTranscribeOptions {
@@ -316,6 +321,16 @@ export class WhisperService {
     options: WhisperTranscribeOptions,
     onProgress: (progress: MediaTaskProgress) => void,
   ): Promise<RawSubtitleCue[]> {
+    const res = await this.transcribeWavDetailed(wavPath, mediaSourceId, options, onProgress);
+    return res.cues;
+  }
+
+  async transcribeWavDetailed(
+    wavPath: string,
+    mediaSourceId: string,
+    options: WhisperTranscribeOptions,
+    onProgress: (progress: MediaTaskProgress) => void,
+  ): Promise<{ cues: RawSubtitleCue[]; words: TimedWord[] }> {
     const binaryPath = this.findWhisperBinary(options.customBinaryPath);
     if (!binaryPath) {
       throw new Error('未检测到本地 whisper-cli，请先点击「一键安装 whisper-cpp」或在设置中指定路径');
@@ -386,7 +401,9 @@ export class WhisperService {
       }
 
       const rawJson = fs.readFileSync(outJsonPath, 'utf8');
-      return parseWhisperJson(rawJson);
+      const words = extractTimedWordsFromWhisperJson(rawJson);
+      const cues = parseWhisperJson(rawJson);
+      return { cues, words };
     } finally {
       fs.rmSync(outJsonPath, { force: true });
     }
