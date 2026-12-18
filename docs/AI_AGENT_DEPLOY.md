@@ -217,7 +217,12 @@ test -s "$HOME/Library/Application Support/RunEar/whisper-models/ggml-base.en.bi
 test -s "$HOME/Library/Application Support/RunEar/models/kokoro-82m-v1.0-q8/model_quantized.onnx" && echo "[OK] Kokoro model_quantized.onnx"
 test -s "$HOME/Library/Application Support/RunEar/models/kokoro-82m-v1.0-q8/tokenizer.json" && echo "[OK] Kokoro tokenizer.json"
 
-echo "=== 3. App Bundle & Running Process ==="
+echo "=== 3. Online Wordbook Hub (yldance/els-wordbooks) ==="
+curl -fsSI --max-time 10 "https://cdn.jsdelivr.net/gh/yldance/els-wordbooks@main/catalog.json" >/dev/null \
+  || curl -fsSI --max-time 10 "https://raw.githubusercontent.com/yldance/els-wordbooks/main/catalog.json" >/dev/null \
+  && echo "[OK] Online wordbook catalog reachable (22,000+ words on-demand)"
+
+echo "=== 4. App Bundle & Running Process ==="
 test -d "/Applications/RunEar.app" && echo "[OK] /Applications/RunEar.app exists"
 sleep 2
 pgrep -fl "RunEar.app/Contents/MacOS/Electron" && echo "[OK] RunEar is running!"
@@ -226,7 +231,8 @@ pgrep -fl "RunEar.app/Contents/MacOS/Electron" && echo "[OK] RunEar is running!"
 全部输出 `[OK]` 后，向用户汇报：
 1. 应用位置：`/Applications/RunEar.app`（及源码目录 `dist/RunEar-v0.5.2-mac-arm64.dmg`）；
 2. 已预装的本地离线能力：Kokoro-82M 美式播客语音、Whisper.cpp (`base.en`) 离线词级断句、抖音/B站/YouTube 链接解析与 DASH 音画无损合流；
-3. 可选个性化设置（提示用户在 App 内「偏好设置」自行操作即可）：
+3. 在线词库广场（无需额外克隆）：应用已内置指向 `https://github.com/yldance/els-wordbooks` 的双源加速地址（`jsDelivr CDN` + `GitHub Raw` 兜底），打开 App 进入「词库广场」即可一键下载 22,000+ 词汇（四六级/考研/雅思/托福/BEC/互联网英语/牛津 3000）到本地 SQLite 离线使用；
+4. 可选个性化设置（提示用户在 App 内「偏好设置」自行操作即可）：
    - **视频存储目录**：默认已独立存放在 `~/Library/Application Support/RunEar/media-library`（内含 `videos/`、`audio/`、`thumbs/`），可在「偏好设置」或「视频精听 → 素材库」随时改到 `~/Movies/RunEar` 或外接硬盘；
    - **Gemini API Key（可选免费）**：前往 `https://aistudio.google.com` 获取免费 Key 填入「偏好设置 → Gemini AI」，即可启用「一键中文翻译 + 连读/弱读标注 + 点词查释义入词库」；不填也能 100% 离线使用全部精听与悬浮窗功能。
 
