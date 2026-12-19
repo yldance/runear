@@ -164,6 +164,31 @@ export class AudioExtractor {
     return stdout.trim();
   }
 
+  async hasVideoStream(filePath: string): Promise<boolean | null> {
+    const ffprobe = findFfprobePath();
+    if (!ffprobe) return null;
+    try {
+      const { stdout } = await execFileAsync(
+        ffprobe,
+        [
+          '-v',
+          'error',
+          '-select_streams',
+          'v',
+          '-show_entries',
+          'stream=codec_type',
+          '-of',
+          'csv=p=0',
+          filePath,
+        ],
+        { timeout: 15_000 },
+      );
+      return stdout.trim().length > 0;
+    } catch {
+      return null;
+    }
+  }
+
   async hasAudioStream(filePath: string): Promise<boolean | null> {
     const ffprobe = findFfprobePath();
     if (!ffprobe) return null;

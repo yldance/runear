@@ -322,7 +322,10 @@ export class MediaService {
     }
 
     const mediaId = `media-${crypto.randomUUID().slice(0, 10)}`;
-    const mediaType = detectMediaType(filePath);
+    let mediaType = detectMediaType(filePath);
+    if (mediaType === 'video' && (await this.extractor.hasVideoStream(filePath)) === false) {
+      mediaType = 'audio';
+    }
     const title = req.title?.trim() || path.basename(filePath, path.extname(filePath));
     const autoSubPath = req.subtitlePath?.trim() || this.findSiblingSubtitle(filePath);
     const cachedAudioPath = path.join(this.getActiveAudioCacheDir(), `${mediaId}.m4a`);
@@ -766,15 +769,18 @@ export class MediaService {
       throw new Error('未识别到有效视频链接，请粘贴包含 https:// 的 YouTube、B站或抖音链接/分享文本');
     }
 
-    // Reuse already-downloaded video for the same URL unless forced or previous file had no audio track
+    // Reuse already-downloaded video for the same URL unless forced or previous file is missing audio/video
     if (!req.forceRedownload) {
       const existing = this.mediaRepo.findSourceByUrl(parsed.url);
       if (existing && fs.existsSync(existing.filePath)) {
         const hasValidAudio =
           Boolean(existing.audioPath && fs.existsSync(existing.audioPath)) ||
           (await this.extractor.hasAudioStream(existing.filePath)) !== false;
+        const needsVideo = !req.audioOnly && !existing.videoSlimmed;
+        const hasValidVideo =
+          !needsVideo || (await this.extractor.hasVideoStream(existing.filePath)) !== false;
 
-        if (hasValidAudio) {
+        if (hasValidAudio && hasValidVideo) {
           this.onProgress({
             mediaSourceId: existing.id,
             taskType: 'import_url',
@@ -791,7 +797,7 @@ export class MediaService {
           };
         }
 
-        // Previous download was a mute video-only stream; remove broken entry so fresh DASH merge replaces it
+        // Previous download was incomplete (missing audio or video track); remove broken entry so fresh DASH merge replaces it
         await this.deleteMedia(existing.id, true);
       }
     }

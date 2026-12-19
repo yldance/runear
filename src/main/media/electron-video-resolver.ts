@@ -220,7 +220,8 @@ export async function sniffVideoInElectron(
   platformLabel: string,
   onProgress: (progress: MediaTaskProgress) => void,
   signal?: { cancelled: boolean },
-  timeoutMs = 25_000,
+  timeoutMs = 40_000,
+  options?: { audioOnly?: boolean },
 ): Promise<SniffedVideoInfo> {
   const ses = session.fromPartition(PARTITION_NAME);
 
@@ -256,8 +257,12 @@ export async function sniffVideoInElectron(
     let resolveReady: (() => void) | null = null;
     let settleTimer: NodeJS.Timeout | null = null;
 
+    const audioOnly = Boolean(options?.audioOnly);
+
     const hasUsableStreams = (): boolean =>
-      Boolean(bestMuxedUrl || (bestDashVideoUrl && bestDashAudioUrl));
+      audioOnly
+        ? Boolean(bestDashAudioUrl || bestMuxedUrl)
+        : Boolean(bestMuxedUrl || (bestDashVideoUrl && bestDashAudioUrl));
 
     const hasAnyStream = (): boolean =>
       Boolean(bestMuxedUrl || bestDashVideoUrl || bestDashAudioUrl);
@@ -274,11 +279,11 @@ export async function sniffVideoInElectron(
         latestTitle && !latestTitle.includes('在抖音记录美好生活') && latestTitle.length > 3,
       );
       if (hasUsableStreams()) {
-        // Both DASH video+audio (or a muxed stream) captured: resolve quickly once title is ready
+        // Both DASH video+audio (or a muxed stream, or audioOnly track) captured
         triggerResolveSoon(hasRealTitle ? 350 : 1500);
       } else if (bestDashVideoUrl || bestDashAudioUrl) {
-        // Only half of a DASH pair arrived so far: wait up to 3.5s for the companion track
-        triggerResolveSoon(3500);
+        // Only half of a DASH pair arrived so far: wait up to 8s for the companion track
+        triggerResolveSoon(8000);
       }
     };
 
@@ -372,11 +377,22 @@ export async function sniffVideoInElectron(
         }
       }, 250);
 
-      const hardTimer = setTimeout(() => {
-        clearInterval(cancelPoll);
-        if (settleTimer) clearTimeout(settleTimer);
-        resolve();
-      }, timeoutMs);
+      let extendedOnce = false;
+      let hardTimer: NodeJS.Timeout;
+      const scheduleHardTimeout = (ms: number): void => {
+        hardTimer = setTimeout(() => {
+          // If one half of a DASH pair just arrived, grant one 6s grace window for its companion track
+          if (!extendedOnce && !hasUsableStreams() && hasAnyStream()) {
+            extendedOnce = true;
+            scheduleHardTimeout(6_000);
+            return;
+          }
+          clearInterval(cancelPoll);
+          if (settleTimer) clearTimeout(settleTimer);
+          resolve();
+        }, ms);
+      };
+      scheduleHardTimeout(timeoutMs);
 
       const origResolve = resolveReady;
       resolveReady = () => {
@@ -389,6 +405,17 @@ export async function sniffVideoInElectron(
 
     if (signal?.cancelled) {
       throw new Error('已取消链接下载');
+    }
+
+    if (!audioOnly && !bestMuxedUrl && !bestDashVideoUrl && bestDashAudioUrl) {
+      throw new Error(
+        `在 ${platformLabel} 页面仅捕获到音轨、未捕获到视频画面轨（页面加载较慢超时）。请重试一次，或勾选「仅下载纯音轨」。`,
+      );
+    }
+    if (!audioOnly && !bestMuxedUrl && bestDashVideoUrl && !bestDashAudioUrl) {
+      throw new Error(
+        `在 ${platformLabel} 页面仅捕获到纯画面轨、未捕获到原声音轨（页面加载较慢超时）。请重试一次。`,
+      );
     }
 
     const chosenVideoUrl = bestMuxedUrl || bestDashVideoUrl || bestDashAudioUrl;

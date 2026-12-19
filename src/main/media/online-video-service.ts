@@ -411,7 +411,14 @@ export class OnlineVideoService {
     signal: { cancelled: boolean; abort?: () => void },
     destDir: string,
   ): Promise<OnlineDownloadResult> {
-    const info = await sniffVideoInElectron(canonicalUrl, platformLabel, onProgress, signal);
+    const info = await sniffVideoInElectron(
+      canonicalUrl,
+      platformLabel,
+      onProgress,
+      signal,
+      40_000,
+      { audioOnly: Boolean(options.audioOnly) },
+    );
     if (signal.cancelled) throw new Error('已取消链接下载');
 
     fs.mkdirSync(destDir, { recursive: true });
